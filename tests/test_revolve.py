@@ -198,7 +198,7 @@ def test_the_engine_turns_the_other_way_for_a_negative_angle(tools):
     from f3d2solidcraft.engine import Engine
 
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         quadrants = {}
         for angle in ("90 deg", "-90 deg"):
             eng.execute("sketch.create", {"plane": "XZ"})
@@ -227,7 +227,7 @@ def test_the_engine_cuts_with_a_revolve_when_it_is_given_a_target(tools):
     from f3d2solidcraft.engine import Engine
 
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         made = eng.execute("solid.box", {"length": 20, "width": 20, "height": 20})
         cube = made["created_bodies"][0]
         before = next(b for b in eng.body_readings([cube]) if b["name"] == cube)["volume_mm3"]
@@ -265,7 +265,7 @@ def test_a_revolve_still_builds_when_its_component_is_placed(tools, corpus_desig
     kept = [f for f in whole.features if f.ordinal in (1, 3, 5, 6)]
     design = dataclasses.replace(whole, features=kept)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
         placed = {
             component["name"]: (component.get("occurrences") or [{}])[0].get("transform")

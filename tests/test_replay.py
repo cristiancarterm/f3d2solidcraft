@@ -21,7 +21,7 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
     """
     step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             result, _ctx = replay(design, eng, oracle)
     status = {r.name: r.status for r in result.features}
@@ -48,7 +48,7 @@ def test_a_feature_failing_after_sketch_finish_rolls_back_exactly(design, tools)
     MAPPERS["__test_after_finish"] = after_finish
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(one, eng)
             params = eng.execute("parameters.list", {})["parameters"]
             sketches = eng.call("inspect_design", {})["sketches"]
@@ -79,7 +79,7 @@ def test_a_mapper_bug_is_reported_and_the_replay_goes_on(design, tools):
     MAPPERS["__test_buggy"] = buggy
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(one, eng)
             sketches = eng.call("inspect_design", {})["sketches"]
     finally:
@@ -106,7 +106,7 @@ def test_a_mapper_can_report_inferred(design, tools):
     MAPPERS["__test_inferred"] = lambda feature, ctx: ("inferred", ["score 0.98"])
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ = replay(dataclasses.replace(design, features=[marked]), eng)
     finally:
         del MAPPERS["__test_inferred"]
@@ -145,7 +145,7 @@ def test_a_malformed_mapper_return_is_rolled_back_instead_of_believed(
     MAPPERS["__test_malformed"] = malformed
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ctx = replay(two, eng)
             bodies = eng.measure()["bodies"]
     finally:

@@ -36,7 +36,7 @@ def test_a_feature_will_not_build_on_it(design, tools, tmp_path):
     sketch_feature = next(f for f in ordered if f.tag == "Sketch")
     extrude = next(f for f in ordered if f.extrude is not None and f.extrude.sketch)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         ctx = Context(
             engine=eng,
             design=design,
@@ -66,7 +66,7 @@ def test_a_sketch_with_no_curves_at_all_still_builds(design, tools, tmp_path):
         s for s in design.sketches.values() if s.entities and all(e.kind == "point" for e in s.entities)
     )
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         ctx = Context(
             engine=eng,
             design=design,

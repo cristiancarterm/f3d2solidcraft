@@ -97,7 +97,7 @@ def test_the_engine_lofts_a_curved_section_to_a_point_now(tools, tmp_path):
     solid, not a body of roughly the right size (spec section 146).
     """
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("sketch.create", {"plane": "XZ", "name": "Circulo"})
         eng.execute("sketch.circle.center", {"center": [60, 0], "radius": 10})
         eng.execute("sketch.finish", {})
@@ -134,7 +134,7 @@ def test_the_corpus_loft_is_built_and_what_stands_behind_it_is_its_own_wall(corp
     """
     design = corpus_design(SOPORTE)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         after = eng.call("inspect_design", {"measure": False})
     by_ordinal = {r.ordinal: r for r in result.features}

@@ -192,7 +192,7 @@ def test_the_curve_ids_are_what_tells_this_sketch_s_two_rectangles_apart(design,
     """
     one_sketch = dataclasses.replace(design, features=[f for f in design.features if f.ordinal <= 0])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         _result, ctx = replay(one_sketch, eng, None)
         finished = eng.call("inspect_design", {"measure": False})
     regions = next(s["profiles"] for s in finished["sketches"] if s["name"] == "Sketch 1")
@@ -228,7 +228,7 @@ def test_building_from_the_boundary_rebuilds_two_features_that_were_behind_it(
     """
     step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             result, _ctx = replay(design, eng, oracle)
     by_ordinal = {r.ordinal: r for r in result.features}

@@ -20,11 +20,11 @@ def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f
     step, check_warnings = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     assert check_warnings == []
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         warnings = apply_fallback(ctx, result, step)
         converted = eng.measure()["bodies"]
-        eng.call("open", {"path": str(step)})
+        eng.open(step)
         original = eng.measure()["bodies"]
     # Four of this sample's bodies are hidden in Fusion and all four are condemned, not just the two
     # a feature of their own fails on: `Extrude 6` records no output body, so which of the bodies
@@ -55,7 +55,7 @@ def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f
 def test_converted_sample_matches_the_original(design, tools, sample_f3d, tmp_path):
     step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         apply_fallback(ctx, result, step)
         rebuild = check_rebuild(ctx, result)
@@ -99,7 +99,7 @@ def test_rebuild_check_moves_a_native_body_and_restores_the_parameter(design, to
     by_ordinal = {f.ordinal: f for f in design.features}
     two = dataclasses.replace(design, features=[by_ordinal[4], by_ordinal[5]])
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(two, eng)
         assert [r.status for r in result.features] == ["exact", "exact"]
         before = _parameter_value(eng, "fusion_d11")
@@ -145,7 +145,7 @@ def test_same_body_tells_two_shapes_apart_by_where_their_mass_sits(tools):
     Built with the real engine, since the point is what the kernel actually reports.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10, "body_name": "A"})
         eng.execute(
             "solid.box",

@@ -16,7 +16,7 @@ from pathlib import Path
 # app updating itself rather than for anything about the code. What the pin is for — never testing
 # against an engine older than the one the measurements were taken on, and installing a known one in
 # CI, where the workflow names these same numbers — a floor still does.
-SOLIDCRAFT_VERSION = "0.43.0"
+SOLIDCRAFT_VERSION = "0.75.0"
 CADMPEG_VERSION = "0.6.11"
 
 # The engine the suite's measurements were taken on — not a floor, an exact version, and used by the
@@ -29,7 +29,7 @@ CADMPEG_VERSION = "0.6.11"
 # prefers `$F3D2SC_ENGINES/<this>/solidcraft-cli` when it exists and falls back to the PATH when it
 # does not, so CI and a fresh checkout keep working. `scripts/lane.sh` names the same version as its
 # `current` lane, and `test_the_measured_engine_is_the_current_lane_s` keeps the two from drifting.
-MEASURED_ENGINE = "0.43.0"
+MEASURED_ENGINE = "0.75.0"
 ENGINES = Path(os.environ.get("F3D2SC_ENGINES", "~/.f3d2solidcraft/engines")).expanduser()
 
 

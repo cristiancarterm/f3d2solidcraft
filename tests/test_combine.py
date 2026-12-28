@@ -78,7 +78,7 @@ def test_the_other_bodies_of_the_state_are_measurably_not_the_tools(corpus_desig
     step, _ = original_step(tools.cadmpeg, pathlib.Path(whole.source), tmp_path / "original.step")
     feature = next(f for f in design.features if f.ordinal == 25)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             replay(design, eng, oracle)
             mine = [n for n in eng.body_names() if n not in set(oracle.bodies)]

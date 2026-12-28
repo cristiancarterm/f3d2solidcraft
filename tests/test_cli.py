@@ -224,7 +224,7 @@ def test_the_saved_design_keeps_nothing_of_the_reference(sample_f3d, tools, tmp_
     out = tmp_path / "box.solidcraft"
     assert main(["convert", str(sample_f3d), "-o", str(out)]) == 0
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("open", {"path": str(out)})
+        eng.open(out)
         opened = eng.call("inspect_design", {"measure": False, "sketches": False})
     assert opened["bodies"], "nothing was read back; this proves nothing about the reference"
     names = [t.get("name") for t in opened["timeline"]]

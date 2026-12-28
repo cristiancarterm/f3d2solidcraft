@@ -72,7 +72,7 @@ def test_the_seed_the_file_resolves_is_not_a_body_the_replay_can_reach(corpus_de
     whole = corpus_design(CAJA)
     before = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal <= 32])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(before, eng, None)
         standing = eng.body_names()
     # Four bodies stand in the engine and not one of them answers to an id of the file.

@@ -63,7 +63,7 @@ def converted(tools, tmp_path_factory):
             out, report_path = folder / "out.solidcraft", folder / "out.report.json"
             code = main(["convert", str(source), "-o", str(out), "--report", str(report_path)])
             with Engine(tools.solidcraft_cli, [folder]) as eng:
-                eng.call("open", {"path": str(out)})
+                eng.open(out)
                 inspected = eng.call("inspect_design", {"measure": False, "sketches": True})
                 listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             sketches = {s["name"]: s for s in inspected.get("sketches") or []}

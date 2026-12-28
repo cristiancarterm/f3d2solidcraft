@@ -51,7 +51,7 @@ def saved(tools, tmp_path_factory):
             out, report_path = folder / "out.solidcraft", folder / "out.report.json"
             code = main(["convert", str(source), "-o", str(out), "--report", str(report_path)])
             with Engine(tools.solidcraft_cli, [folder]) as eng:
-                eng.call("open", {"path": str(out)})
+                eng.open(out)
                 listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             linked = [
                 (p["source"], p.get("feature") or "", p["expression"])
@@ -160,7 +160,7 @@ def test_an_alias_or_a_formula_of_the_users_names_is_used_as_written_and_not_cre
     dimension is handed is the name or the formula itself, valued by the engine as the file says."""
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         from f3d2solidcraft.mappers import Context
 
         ctx = Context(eng, design, {}, {}, {}, {}, {})
@@ -202,7 +202,7 @@ def test_follows_refuses_a_formula_whose_value_does_not_match(tools, corpus_desi
     """`follows` checks the engine's value of a formula as it checks a parameter's."""
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         from f3d2solidcraft.mappers import Context
 
         ctx = Context(eng, design, {}, {}, {}, {}, {})
@@ -255,14 +255,14 @@ def test_changing_a_users_parameter_in_the_saved_caja_reaches_the_features_that_
     assert code == 0
     out = _outputs["Caja parametrica v2.f3d"]
     with Engine(tools.solidcraft_cli, [out.parent]) as eng:
-        eng.call("open", {"path": str(out)})
+        eng.open(out)
 
         def by_expression():
             listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             return [(p["expression"], p["value"]) for p in listed if p.get("source") != "user"]
 
         before = by_expression()
-        eng.call("set_parameter", {"name": "CaseExteriorWidth", "value": "160 mm"})
+        eng.execute("parameters.change", {"name": "CaseExteriorWidth", "expression": "160 mm"})
         after = by_expression()
     widths = [value for expression, value in before if expression == "CaseExteriorWidth"]
     assert widths and set(widths) == {150.0}

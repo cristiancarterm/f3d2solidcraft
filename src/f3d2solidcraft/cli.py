@@ -76,7 +76,7 @@ def _in_engine(
     """
     with Engine(tools.solidcraft_cli, [tmp]) as eng:
         eng.unmeasurable = set(unmeasurable)
-        eng.call("new_design", {"name": out.stem})
+        eng.new_design(out.stem)
         # Without the original to ask, the conversion still runs: every feature that
         # needs inference simply falls back, as it did before M1.
         oracle_warnings: list[str] = []
@@ -123,7 +123,7 @@ def _in_engine(
         # So the placements are counted again right before the save, from the same free listing,
         # and anything lost is the verification's to report rather than the file's to hide.
         placements_lost = dict(measured_placements - eng.placements_by_body())
-        eng.call("save", {"path": str(saved)})
+        eng.save(saved)
         if original is None:
             # No oracle, or it stopped answering: read the original the long way. Opening
             # the STEP replaces the design in the session, so it happens after the save.

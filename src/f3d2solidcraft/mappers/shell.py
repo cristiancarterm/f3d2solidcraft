@@ -62,7 +62,7 @@ def _body_for(feature: Feature, ctx: Context) -> str:
 
 
 def _faces(ctx: Context, body: str) -> list[dict]:
-    answer = ctx.engine.call("execute", {"command": "model.faces", "params": {"body": body}})
+    answer = ctx.engine.query("model.faces", {"body": body})
     if isinstance(answer, list):
         return [f for f in answer if isinstance(f, dict)]
     if isinstance(answer, dict):

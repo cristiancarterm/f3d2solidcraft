@@ -386,7 +386,7 @@ def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float
         return None
     asked = [body, *rest]
     try:
-        out = ctx.engine.call("execute", {"command": "inspect.interference", "params": {"bodies": asked}})
+        out = ctx.engine.query("inspect.interference", {"bodies": asked})
     except CommandRefused:
         return None
     if not isinstance(out, dict) or interference_incomplete(out, len(set(asked)), about=body):

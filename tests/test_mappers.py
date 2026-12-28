@@ -23,7 +23,7 @@ def test_a_join_keeps_pieces_that_only_touch_in_one_body(tools):
     makes the user open what Fusion had instead of a design split in two (spec section 133).
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0]})
         first = eng.body_names()[0]
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 5, "corner": [10, 10, 10]})
@@ -49,14 +49,14 @@ def test_expressions_are_rewritten_to_the_prefixed_names():
 @pytest.fixture
 def ctx(design, tools):
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         yield Context(eng, design, {}, {}, {}, {}, {})
 
 
 def test_parameters_are_created(ctx):
     warnings = add_parameters(ctx)
     assert warnings == []
-    listed = ctx.engine.call("execute", {"command": "parameters.list", "params": {"filter": "user"}})
+    listed = ctx.engine.query("parameters.list", {"filter": "user"})
     names = {p["name"] for p in listed["parameters"]}
     assert {"fusion_d1", "fusion_d19", "fusion_d32"} <= names
     # what SolidCraft got, keyed by the Fusion name; the rebuild check nudges and restores exactly this
@@ -176,7 +176,7 @@ def test_a_datum_plane_under_a_spanish_label_is_routed_by_its_definition(tools, 
     assert [f.ordinal for f in planes] == [2, 9]
     assert all(f.frame is not None for f in planes)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
     reports = {r.ordinal: r for r in result.features}
     for plane in planes:
@@ -196,7 +196,7 @@ def test_a_canvas_is_recorded_as_making_no_geometry(tools, corpus_design, tmp_pa
 
     design = corpus_design("soporte controles.f3d")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
     canvas = {r.ordinal: r for r in result.features}[0]
     assert (canvas.name, canvas.tag) == ("Lienzo 1", "Lienzo")
@@ -222,7 +222,7 @@ def test_a_nurbs_sketch_is_rebuilt_as_a_control_point_spline(tools, corpus_desig
     ):
         design = corpus_design(filename)
         with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(design, eng)
             sketches = eng.call("inspect_design", {"measure": False})["sketches"]
         sketch = {r.ordinal: r for r in result.features}[ordinal]
@@ -288,7 +288,7 @@ def test_every_parameter_of_a_parametric_design_is_created(tools, corpus_design)
     """
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         ctx = Context(eng, design, {}, {}, {}, {}, {})
         warnings = add_parameters(ctx)
         listed = eng.execute("parameters.list", {"filter": "user"})["parameters"]

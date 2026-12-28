@@ -20,7 +20,7 @@ CORPUS = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios"
 def _shown_and_hidden(tools, design: Path) -> tuple[set[str], set[str]]:
     """What the saved design shows and hides, read back from the engine."""
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         bodies = eng.call("inspect_design", {"measure": False, "sketches": False})["bodies"]
         measured = eng.measure()
     shown = {str(b["name"]) for b in bodies if b.get("visible")}
@@ -33,7 +33,7 @@ def _shown_and_hidden(tools, design: Path) -> tuple[set[str], set[str]]:
 def _sketches(tools, design: Path) -> tuple[int, int]:
     """How many sketches the saved design has, and how many of them it shows."""
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         sketches = eng.call("inspect_design", {"measure": False})["sketches"]
     return len(sketches), sum(1 for s in sketches if s.get("visible"))
 

@@ -51,7 +51,7 @@ def test_a_body_already_proved_unanswerable_is_left_out_of_a_reading(tools, tmp_
     (spec section 99).
     """
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": "10 mm", "width": "10 mm", "height": "10 mm", "name": "one"})
         eng.execute(
             "solid.box",

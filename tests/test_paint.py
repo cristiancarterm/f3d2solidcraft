@@ -34,7 +34,7 @@ def test_the_sample_binds_one_colour_to_each_body(design):
 def _looks(tools, path: Path) -> dict[str, tuple[str | None, str | None]]:
     """Each body of the saved design: (which step of its appearance chain is active, that colour)."""
     with Engine(tools.solidcraft_cli, [path.parent]) as eng:
-        eng.call("open", {"path": str(path)})
+        eng.open(path)
         looks = {}
         for name in eng.body_names():
             chain = eng.execute("appearance.chain", {"target": {"body": name}})

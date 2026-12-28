@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Works with SolidCraft 0.75.0, which is now the minimum: every conversion on 0.70 failed at its first
+  step (`'str' object has no attribute 'get'`) because the engine's replies carried new advice text after
+  their JSON. The converter now starts the engine with `mcp --headless --structured` and reads each reply as
+  data, never as text, and runs commands through the tools 0.75 lists (`call_command`, `edit.undo`,
+  `file.new`, `file.save`, `doc.open`) instead of the unlisted `execute`, `undo`, `new_design`, `save` and
+  `open`. Headless also means a conversion never drives a SolidCraft window that is open.
+
 ## 0.4.2
 
 - Windows: saving to a network folder (`\\server\share\...`) works.

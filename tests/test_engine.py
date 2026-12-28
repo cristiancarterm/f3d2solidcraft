@@ -1,14 +1,15 @@
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
-from f3d2solidcraft.engine import CommandRefused, Engine, EngineError, _answer, _without_advice
+from f3d2solidcraft.engine import CommandRefused, Engine, EngineError, _reply
 
 
 def test_engine_runs_commands_and_measures(tools):
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 20, "width": 30, "height": 10})
         assert eng.mutations == 1
         total = eng.measure()["total"]
@@ -19,7 +20,7 @@ def test_engine_runs_commands_and_measures(tools):
 
 def test_batch_is_atomic(tools):
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         results = eng.batch(
             [
                 {"command": "sketch.create", "params": {"plane": "XY"}},
@@ -41,7 +42,7 @@ def test_batch_is_atomic(tools):
 
 def test_engine_reports_refused_command(tools):
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with pytest.raises(CommandRefused) as err:
             eng.execute("solid.fillet", {"edges": [[0, 0, 0]], "radius": 1})
         assert err.value.command == "solid.fillet"
@@ -54,9 +55,9 @@ def test_dead_engine_raises_engine_error(tools):
     eng._proc.kill()
     eng._proc.wait()
     with pytest.raises(EngineError):
-        eng.call("new_design", {})
+        eng.new_design()
     with pytest.raises(EngineError, match="not running"):
-        eng.call("new_design", {})
+        eng.new_design()
     eng.close()
     assert eng._proc is None
 
@@ -73,49 +74,59 @@ def test_start_failure_leaves_no_process():
     assert eng._proc is None
 
 
-# Verbatim text SolidCraft 0.22.1 put in a tool result, captured from `solidcraft-cli mcp` on this
-# machine. Every result of that version carries the trailing note; 0.16.2 carried none.
-ADVISED = (
-    '{\n  "active_sketch": null,\n  "bodies": [],\n  "dirty": false,\n  "marker": 0,\n'
-    '  "name": "Untitled",\n  "redo": 0,\n  "undo": 3\n}'
-    "Note: this is a headless session because the SolidCraft app was not found; the user cannot "
-    "see this work. Ask them to start SolidCraft. "
-)
+# Verbatim tool result SolidCraft 0.75.0 gave without `--structured`, captured from
+# `solidcraft-cli mcp`: the advice now reads differently from 0.22.1's "Note: ... headless session",
+# which is what broke every conversion on 0.70 (`'str' object has no attribute 'get'`). With
+# `--structured` the reply comes as data beside the text, so no prose is ever parsed.
+ADVISED = {
+    "content": [
+        {
+            "type": "text",
+            "text": '{\n  "bodies": [],\n  "name": "Untitled",\n  "undo": 3\n}'
+            "This session stays headless to keep the work started here. The user cannot see it in the app.",
+        }
+    ],
+    "structuredContent": {"result": {"bodies": [], "name": "Untitled", "undo": 3}},
+}
 
 
-def test_an_answer_is_read_even_when_the_engine_appends_advice():
-    """0.22.1 appends a note to every tool result, which used to make the whole answer unusable.
-
-    The answers themselves did not change between 0.16.2 and 0.22.1 — same tools, same keys. The
-    break was this one trailing sentence: `json.loads` failed on it, `call` fell back to handing
-    back the raw string, and `undo_depth()` then did `"{...}Note: …"["undo"]` and raised
-    `TypeError: string indices must be integers`, on the first sketch of any conversion.
-    """
-    answer = _answer(ADVISED)
-    assert answer["undo"] == 3
-    assert answer["name"] == "Untitled"
-    assert answer["bodies"] == []
+def test_an_answer_is_read_from_its_structured_content_whatever_prose_the_text_carries():
+    answer = _reply("inspect_design", ADVISED)
+    assert answer == {"bodies": [], "name": "Untitled", "undo": 3}
 
 
-def test_a_refusal_keeps_its_own_message_and_drops_the_advice():
-    refusal = (
-        "solid.extrude: boolean Union: the operation failed: no result"
-        "Note: this is a headless session because the SolidCraft app was not found; the user "
-        "cannot see this work. Ask them to start SolidCraft. "
-    )
-    assert _without_advice(refusal) == "solid.extrude: boolean Union: the operation failed: no result"
+def test_a_refusal_keeps_its_own_message():
+    refusal = {
+        "isError": True,
+        "content": [{"type": "text", "text": "unknown command `nope.x`"}],
+        "structuredContent": {"result": "unknown command `nope.x`"},
+    }
+    with pytest.raises(CommandRefused) as err:
+        _reply("call_command", refusal)
+    assert err.value.message == "unknown command `nope.x`"
 
 
-def test_text_that_is_not_json_still_comes_back_as_text():
-    assert _answer("plain words, no json here") == "plain words, no json here"
+def test_a_refused_batch_keeps_its_failure_readable():
+    failed = {"failed": {"command": "solid.fillet", "error": "no edge", "index": 1}, "ok": False}
+    with pytest.raises(CommandRefused) as err:
+        _reply("batch", {"isError": True, "content": [], "structuredContent": {"result": failed}})
+    assert json.loads(err.value.message) == failed
 
 
-def test_prose_that_merely_starts_like_json_is_not_truncated_to_a_number():
-    """`raw_decode` reads a leading number happily, so the answer has to be the whole text or none.
+def test_an_answer_without_structured_content_is_an_engine_error():
+    """An engine that does not take `--structured` is older than the floor; say so, never guess."""
+    with pytest.raises(EngineError, match="structured"):
+        _reply("measure", {"content": [{"type": "text", "text": "{}"}]})
 
-    Reading the first JSON value is what lets the appended advice be ignored, but on its own it
-    would turn "12 bodies removed" into `12`. `json.loads` used to fail there and hand back the
-    sentence, and that is still the right answer.
-    """
-    assert _answer("12 bodies removed") == "12 bodies removed"
-    assert _answer("3") == 3
+
+def test_a_design_is_saved_and_opened_again(tools, tmp_path):
+    saved = tmp_path / "box.solidcraft"
+    with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
+        eng.new_design("box")
+        eng.execute("solid.box", {"length": 20, "width": 30, "height": 10})
+        eng.save(saved)
+        eng.new_design()
+        assert eng.body_names() == []
+        eng.open(saved)
+        assert eng.body_names() == ["Body1"]
+        assert eng.timeline_ids() != []

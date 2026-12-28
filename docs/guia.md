@@ -36,7 +36,7 @@ y su motivo.
 ## Requisitos
 
 - Python 3.13 o más reciente.
-- [SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.43.0** o más reciente. El conversor usa su
+- [SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.75.0** o más reciente. El conversor usa su
   `solidcraft-cli`: en macOS está dentro de la aplicación
   (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`); en Linux viene en el archivo comprimido de la
   versión, dentro de `bin/`.
@@ -68,14 +68,14 @@ instalador desde los archivos adjuntos de una versión, en la
   Probado en Ubuntu 22.04 y 24.04 recién instalados.
 
 El programa trae su propio cadmpeg y no necesita Python. Solo necesitas tener instalado
-[SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.43.0** o más reciente. El programa busca su
+[SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.75.0** o más reciente. El programa busca su
 `solidcraft-cli` en tu `PATH`, en `~/.local/bin/solidcraft-cli` y luego:
 
 - macOS: en `/Applications/SolidCraft.app` y `~/Applications/SolidCraft.app`;
 - Windows: en la carpeta de instalación habitual del instalador de SolidCraft;
 - Linux: en `/usr/bin/solidcraft-cli`, donde lo deja el `.deb`.
 
-Usa la primera copia que encuentre que sea 0.43.0 o más reciente. Si SolidCraft está en otro lugar, haz clic en
+Usa la primera copia que encuentre que sea 0.75.0 o más reciente. Si SolidCraft está en otro lugar, haz clic en
 **«Ya lo tengo: buscarlo…»** y elige dónde está. **«Descargar SolidCraft»** abre la página de versiones de
 SolidCraft en tu navegador; es el único enlace que abre el programa, y no envía nada por internet. Si eres un usuario
 avanzado, puedes definir `F3D2SC_SOLIDCRAFT_CLI` y `F3D2SC_CADMPEG`; cuando están definidas, tienen prioridad sobre

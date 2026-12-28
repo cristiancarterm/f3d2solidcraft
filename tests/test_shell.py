@@ -92,7 +92,7 @@ def test_the_face_is_found_and_the_engine_refuses_the_wall(corpus_design, tools,
     whole = corpus_design(CAJA)
     before = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal <= 4])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         _result, ctx = replay(before, eng, None)
         shell = _shells(whole)[SHELLS[0]]
         activate_owner(shell, ctx)

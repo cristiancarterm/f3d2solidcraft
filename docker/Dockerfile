@@ -27,6 +27,12 @@ RUN set -eux; \
 
 RUN pip install --no-cache-dir "zstandard>=0.22" "pytest>=8" "ruff>=0.5"
 
+# The console script an install would put beside the interpreter (tests/test_cli.py runs it); the
+# package itself is the mounted repo, on PYTHONPATH.
+RUN printf '#!/usr/local/bin/python\nimport sys\nfrom f3d2solidcraft.cli import main\nsys.exit(main())\n' \
+        > /usr/local/bin/f3d2solidcraft \
+    && chmod +x /usr/local/bin/f3d2solidcraft
+
 RUN useradd --create-home --uid 1000 bench
 USER bench
 ENV PYTHONPATH=/repo/src PYTHONDONTWRITEBYTECODE=1

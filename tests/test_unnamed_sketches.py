@@ -20,7 +20,7 @@ CORPUS = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios"
 
 def _sketches(tools, design: Path) -> list[dict]:
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         return eng.call("inspect_design", {"measure": False})["sketches"]
 
 

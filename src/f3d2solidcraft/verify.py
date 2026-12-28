@@ -59,7 +59,7 @@ class Verification:
 
 def original_bodies(engine: Engine, step: Path) -> list[dict]:
     """Open the original in the same session (no second engine process) and measure it."""
-    engine.call("open", {"path": str(step)})
+    engine.open(step)
     return engine.body_readings()
 
 

@@ -33,7 +33,7 @@ SolidCraft kernel cannot build yet. Those come in as imported bodies, and the re
 ## Requirements
 
 - Python 3.13 or newer.
-- [SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.43.0** or newer — the converter drives its
+- [SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.75.0** or newer — the converter drives its
   `solidcraft-cli`. On macOS it is inside the app (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`); on
   Linux it ships in the release tarball, under `bin/`.
 - [cadmpeg](https://github.com/cadmpeg/cadmpeg/releases) **0.6.11** or newer — it reads the Fusion file. Prebuilt
@@ -63,14 +63,14 @@ its installer from the assets of a release on [the Releases page](https://github
   Ubuntu 22.04 and 24.04.
 
 The program brings its own cadmpeg and does not need Python. You only need
-[SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.43.0** or newer installed. The program looks
+[SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.75.0** or newer installed. The program looks
 for its `solidcraft-cli` on your `PATH`, at `~/.local/bin/solidcraft-cli`, and then:
 
 - macOS: `/Applications/SolidCraft.app` and `~/Applications/SolidCraft.app`;
 - Windows: the usual install folder of the SolidCraft installer;
 - Linux: `/usr/bin/solidcraft-cli`, where the `.deb` puts it.
 
-It uses the first copy it finds that is 0.43.0 or newer. If SolidCraft is somewhere else, click
+It uses the first copy it finds that is 0.75.0 or newer. If SolidCraft is somewhere else, click
 **I have it: locate it…** and point to it. **Download SolidCraft** opens SolidCraft's releases page in your browser;
 it is the only link the program opens, and it sends nothing over the internet. Advanced users can set
 `F3D2SC_SOLIDCRAFT_CLI` and `F3D2SC_CADMPEG`; when set, they win over everything else, including a
