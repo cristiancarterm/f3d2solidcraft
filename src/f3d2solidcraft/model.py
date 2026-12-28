@@ -247,6 +247,11 @@ class FaceMotion:
     state_bodies: int
     # The faces moved, where the file resolves them all (CADIR 11 does; IR 10 gave an opaque group).
     faces: tuple[str, ...] = ()
+    # The parameter the distance follows, and per face the surface it lies on in the input state
+    # (`kind` and the fields that identify it) and its body, in that body's component coordinates.
+    distance_param: str | None = None
+    face_surfaces: tuple[dict, ...] = ()
+    face_bodies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -1143,9 +1143,7 @@ def _face_profile(state: dict, face: str) -> dict | None:
     if inside is None:
         return None
     point = [o + inside[0] * u + inside[1] * v for o, u, v in zip(origin, u_axis, v_axis)]
-    shell = _dict(state["shells"].get(_dict(state["faces"][face]).get("shell")))
-    body = _dict(state["regions"].get(shell.get("region"))).get("body")
-    return {"face": face, "point": point, "normal": list(normal), "body": body}
+    return {"face": face, "point": point, "normal": list(normal), "body": _body_of_face(state, face)}
 
 
 def _witnessed_face(state: dict, witness: object) -> str | None:
@@ -1207,20 +1205,55 @@ def _shell(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -
     }
 
 
-def _offset(v: dict, values: _Values) -> dict:
+def _offset(v: dict, values: _Values, before: dict) -> dict:
     sets = _list(v.get("sets"))
     result, _ = _tagged(v.get("result"))
     if result != "move" or len(sets) != 1:
         return {"definition": "native", "kind": f"offset:{result or 'unknown'}"}
     faces = _dict(_dict(sets[0]).get("faces"))
+    distance = _dict(sets[0]).get("distance")
+    moved = _resolved(faces, "face") or []
+    held = [f for f in moved if f in before["faces"]]
     return {
         "definition": "move_face",
-        "motion": {"kind": "offset", "distance": values.number(_dict(sets[0]).get("distance"))},
+        "motion": {
+            "kind": "offset",
+            "distance": values.number(distance),
+            "parameter": values.parameter(distance)[0],
+        },
         "faces": {
             "kind": _tagged(faces.get("picks"))[0] or "unknown",
-            "faces": _resolved(faces, "face") or [],
+            "faces": moved,
+            # Each face as the surface it lies on in the input state, and its body: what the mapper
+            # finds the face of the rebuilt body by. Empty unless the state holds every one.
+            "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(moved) else [],
+            "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(moved) else [],
         },
     }
+
+
+def _surface_of(state: dict, face: str) -> dict:
+    """The surface a face lies on, as the fields that identify it: a plane's point and normal, a
+    cylinder's axis and radius, a sphere's centre and radius; only the kind for any other."""
+    record = _dict(state["faces"].get(face))
+    kind, surface = _tagged(
+        _dict(_dict(state["surfaces"].get(record.get("surface"))).get("geometry")).get("value")
+    )
+    surface = _dict(surface)
+    if kind == "plane":
+        return {"kind": kind, "origin": _vec(surface.get("origin")), "normal": _vec(surface.get("normal"))}
+    if kind == "cylinder":
+        fields = {"origin": _vec(surface.get("origin")), "axis": _vec(surface.get("axis"))}
+        return {"kind": kind, **fields, "radius": _number(surface.get("radius"))}
+    if kind == "sphere":
+        return {"kind": kind, "center": _vec(surface.get("center")), "radius": _number(surface.get("radius"))}
+    return {"kind": kind or "unknown"}
+
+
+def _body_of_face(state: dict, face: str) -> str | None:
+    shell = _dict(state["shells"].get(_dict(state["faces"].get(face)).get("shell")))
+    body = _dict(state["regions"].get(shell.get("region"))).get("body")
+    return body if isinstance(body, str) else None
 
 
 def _delete_bodies(v: dict) -> dict:
@@ -1265,7 +1298,7 @@ def _definition(
     if kind == "shell":
         return _shell(fid, v, values, topologies, before)
     if kind == "offset":
-        return _offset(v, values)
+        return _offset(v, values, before)
     if kind == "delete_bodies":
         return _delete_bodies(v)
     # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the

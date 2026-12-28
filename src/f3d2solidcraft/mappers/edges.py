@@ -37,7 +37,7 @@ from itertools import combinations
 from f3d2solidcraft.engine import CommandRefused, EngineError, rolled_back
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.components import placed_point
-from f3d2solidcraft.mappers.params import follows
+from f3d2solidcraft.mappers.params import follows, named_length
 from f3d2solidcraft.model import Feature
 from f3d2solidcraft.oracle import (
     OracleUnavailable,
@@ -83,20 +83,14 @@ def _body_for(feature: Feature, ctx: Context) -> str:
     raise Unsupported("its body was not rebuilt natively")
 
 
-def _length(ctx: Context, name: str | None, number: float) -> str | None:
-    """The parameter the file names for a length, where the engine computed it to that very length."""
-    computed = ctx.param_values.get(name) if name else None
-    if name not in ctx.param_names or computed is None or computed[1] != "mm":
-        return None
-    return ctx.param_names[name] if abs(computed[0] - number) <= 1e-9 * max(1.0, abs(number)) else None
-
-
 def _apply(ctx: Context, feature: Feature, body: str, points: list, flip: bool | None = None) -> None:
     op = feature.edge_op
     params = {"edges": list(points), "body": body}
     if op.distance2 is not None:
-        first = _length(ctx, op.value_param, op.value) or follows(ctx, feature, "Distance", op.value, "mm")
-        second = _length(ctx, op.distance2_param, op.distance2)
+        first = named_length(ctx, op.value_param, op.value) or follows(
+            ctx, feature, "Distance", op.value, "mm"
+        )
+        second = named_length(ctx, op.distance2_param, op.distance2)
         ctx.engine.execute(
             "solid.chamfer",
             {

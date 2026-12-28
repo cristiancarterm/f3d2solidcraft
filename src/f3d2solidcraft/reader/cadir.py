@@ -436,6 +436,12 @@ def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotio
         faces=tuple(moved)
         if isinstance(moved := operand.get("faces"), list) and all(isinstance(f, str) for f in moved)
         else (),
+        distance_param=motion.get("parameter") if isinstance(motion.get("parameter"), str) else None,
+        face_surfaces=tuple(
+            {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in _dict(s).items()}
+            for s in operand.get("surfaces") or []
+        ),
+        face_bodies=tuple(str(b or "") for b in operand.get("bodies") or []),
     )
 
 

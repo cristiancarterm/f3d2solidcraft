@@ -1101,3 +1101,35 @@ def test_a_face_named_only_by_its_plane_is_the_one_face_of_the_state_in_that_pla
     assert (
         _on_faces([{"target": {"kind": "native", "value": {}}, "witness": witness}]).profile_kind == "native"
     )
+
+
+def test_offset_faces_carry_the_surface_of_each_face_in_its_input_state_and_the_parameter():
+    geometry = _face_geometry()
+    geometry["surfaces"] = [
+        {
+            "id": "q",
+            "geometry": {
+                "kind": "solved",
+                "value": {"kind": "sphere", "center": _xyz(0, 0, 7), "axis": _xyz(0, 0, 1), "radius": 2.0},
+            },
+        }
+    ]
+    offset = {
+        "sets": [{"faces": picked("face", "f8"), "distance": {"kind": "parameter", "value": pid(8)}}],
+        "result": {"kind": "move"},
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("OffsetFaces", 1, 90), "OffsetFaces1", "offset", offset),
+        ],
+        geometry=geometry,
+        parameters=[parameter(8, "d8", -0.3, EXTRUDE_F)],
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    motion = parse_cadir(doc).features[1].face_motion
+    assert (motion.distance_mm, motion.distance_param) == (-0.3, "d8")
+    assert motion.face_surfaces == ({"kind": "sphere", "center": (0.0, 0.0, 7.0), "radius": 2.0},)
+    assert motion.face_bodies == ("f3d:brep:entity#1",)

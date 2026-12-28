@@ -275,6 +275,14 @@ def driver(ctx: Context, fusion_name: str) -> str | None:
     return None
 
 
+def named_length(ctx: Context, name: str | None, number: float) -> str | None:
+    """The parameter the file names for a length, where the engine computed it to that very length."""
+    computed = ctx.param_values.get(name) if name else None
+    if name not in ctx.param_names or computed is None or computed[1] != "mm":
+        return None
+    return ctx.param_names[name] if abs(computed[0] - number) <= 1e-9 * max(1.0, abs(number)) else None
+
+
 def follows(ctx: Context, feature: Feature, role: str, wanted: float, unit: str) -> str | None:
     """An expression of this feature's own parameter that comes to `wanted`, or None to keep the number.
 
