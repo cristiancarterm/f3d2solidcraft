@@ -764,13 +764,8 @@ def _datum(v: dict) -> dict:
 def _pattern(v: dict) -> dict:
     seeds = _dict(v.get("seeds"))
     layout, lv = _tagged(v.get("layout"))
-    picks = _tagged(seeds.get("picks"))
-    bodies = [
-        _tagged(r)[1]
-        for p in (_list(picks[1]) if picks[0] == "named" else [])
-        for r in _list(_dict(p).get("resolved"))
-        if _tagged(r)[0] == "body"
-    ]
+    # A body seed names its bodies by a selection of its own, `bodies`.
+    bodies = _resolved(seeds.get("bodies"), "body") or []
     # The layout resolves its own geometry where its construction states the resolved value.
     resolved = any(isinstance(part, dict) and part.get("resolved") for part in _dict(lv).values())
     seed = {"kind": seeds.get("kind") or "unknown", "value": {"value": {"bodies": bodies}}}

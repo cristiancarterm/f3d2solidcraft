@@ -875,6 +875,27 @@ def test_a_rule_selection_names_the_faces_it_resolved_to_after_propagation():
     assert len(parse_cadir(doc).features[1].shell.bounding_points) == 4
 
 
+def test_a_mirror_reads_its_seed_bodies_and_its_resolved_plane():
+    # The seed bodies sit under the seed's own `bodies` selection (CADIR 11 spec section 6.3).
+    mirror = {
+        "seeds": {"kind": "bodies", "bodies": picked("body", "f3d:brep:entity#4"), "join": False},
+        "layout": {
+            "kind": "mirror",
+            "value": {
+                "plane": {
+                    "inputs": [],
+                    "resolved": {"origin": _xyz(0, 0, 0), "normal": _xyz(1, 0, 0), "x_axis": _xyz(0, 1, 0)},
+                }
+            },
+        },
+        "instances": {"kind": "implicit", "value": []},
+    }
+    pattern = parse_cadir(document([feature(fid("Mirror", 1, 60), "Mirror1", "pattern", mirror)]))
+    pattern = pattern.features[0].pattern
+    assert (pattern.form, pattern.pattern_kind) == ("mirror", "resolved")
+    assert (pattern.seed_kind, pattern.seed_bodies) == ("bodies", ("f3d:brep:entity#4",))
+
+
 def test_offset_faces_and_delete_bodies():
     offset = {
         "sets": [{"faces": picked("face", "f3d:brep:entity#9"), "distance": literal(1.5)}],
