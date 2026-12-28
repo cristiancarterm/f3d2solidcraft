@@ -1,4 +1,6 @@
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -470,16 +472,29 @@ def test_shortfall_sees_what_a_body_fails_to_cover(tools, cube_step):
     assert leftover == pytest.approx(box - 1000.0, rel=1e-2), (leftover, box)
 
 
-def test_shortfall_refuses_a_multi_body_original(tools, sample_f3d, tmp_path):
+def _three_body_original() -> Path:
+    """`Caja parametrica v2`, whose STEP holds 3 bodies (Bottom, Top, Latch).
+
+    It used to be the public sample's: cadmpeg 0.6 exported 3 bodies for it, and 0.7 exports its one
+    finished solid, the other two having been consumed by a join.
+    """
+    path = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios")).expanduser()
+    path = path / "Caja parametrica v2.f3d"
+    if not path.exists():
+        pytest.skip(f"private corpus file not found: {path}")
+    return path
+
+
+def test_shortfall_refuses_a_multi_body_original(tools, tmp_path):
     """Several reference bodies: there is no sound one-body comparison, so it refuses to make one.
 
-    The public sample's STEP holds 3 bodies. Taking the reference body a candidate covers best — what
+    This design's STEP holds 3 bodies. Taking the reference body a candidate covers best — what
     this used to do — lets a candidate that covers body 2 and ignores body 1 read as `missing ≈ 0` and
     be accepted as an earlier step of the original. Four files of the private corpus have 2 to 10
     bodies, so the unsound reading was reachable. `overlap` still answers: it sums over every
     reference body and needs no pairing.
     """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step, _ = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:
@@ -492,13 +507,9 @@ def test_shortfall_refuses_a_multi_body_original(tools, sample_f3d, tmp_path):
 
 
 @pytest.fixture
-def three_body_reference(tools, sample_f3d, tmp_path):
-    """The public sample's 3-body STEP as a reference, with each body's measured box.
-
-    Its bodies: #1 x 25..75 / y -25..25 / z 0..50, #2 x -49.87..50.13 / y -40.32..-25.32 / z 0..50,
-    #3 x -75..75 / y -40.32..40 / z -10..50. Only #3's box encloses the other two.
-    """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+def three_body_reference(tools, tmp_path):
+    """A 3-body STEP as a reference (`_three_body_original`), with each body's measured box."""
+    step, _ = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:
