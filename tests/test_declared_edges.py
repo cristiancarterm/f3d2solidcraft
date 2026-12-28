@@ -33,7 +33,7 @@ def _build_body(ctx, extrude_ordinal: int):
 
 
 def test_the_reader_takes_the_points_only_when_the_file_gives_them_all(corpus_design):
-    """What the file says, pinned: five edge operations, every one with all of its points.
+    """What the file says, pinned: seven edge operations, every one with all of its points.
 
     Re-measured on cadmpeg 0.6.11. Under 0.6.8 the two chamfers were `historical_partial` — the file
     resolved some of their edges and not the rest — and carried **no** points, because a partial
@@ -51,6 +51,9 @@ def test_the_reader_takes_the_points_only_when_the_file_gives_them_all(corpus_de
         4: 8,
         9: 4,
         10: 8,
+        # two more under CADIR 11, `Chamfer Fillet` (IR 10 did not read them as edge operations)
+        48: 8,
+        49: 8,
         50: 1,
     }
     # The count the file states and the points it gives are the same edges, where it gives any.
@@ -63,18 +66,17 @@ def test_a_fillet_whose_edges_the_file_names_is_built_from_them(corpus_ctx):
     """`Fillet 3` at ordinal 3: four edges, read and applied, with no oracle in the context.
 
     `corpus_ctx` has no oracle at all, which is the point — this path asks for none. The body comes
-    from the extrude at ordinal 2, which declares no output of its own, so nothing maps it to a
-    Fusion id and this used to end with "its body was not rebuilt natively".
+    from the extrude at ordinal 2. Under IR 10 it declared no output, so nothing mapped it to a Fusion
+    id and the context kept it as an orphan; CADIR 11's states give its output, so it is bound.
     """
     with corpus_ctx(CAJA) as ctx:
         assert ctx.oracle is None
         add_parameters(ctx)
         ops = _edge_ops(ctx.design)
         extrude = _build_body(ctx, 2)
-        # The extrude declares no output, so its body is an orphan the context keeps.
-        assert extrude.outputs == ()
-        assert len(ctx.orphan_bodies) == 1
-        before = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == ctx.orphan_bodies[0])
+        assert len(extrude.outputs) == 1 and not ctx.orphan_bodies
+        name = ctx.body_names[extrude.outputs[0]]
+        before = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
         said = MAPPERS["Fillet"](ops[3], ctx)
         assert said == ["4 edges read from the file, with a point inside each one"], said
         after = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == before["name"])
