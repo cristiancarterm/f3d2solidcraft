@@ -28,8 +28,8 @@ def test_every_feature_of_the_sample_is_paired_and_nothing_is_said_about_it(desi
     assert design.unpaired == []
     assert not any("could not be paired" in w for w in design.warnings)
     by_name = {f.name: f for f in design.features}
-    assert by_name["Extrude 1"].parameters == ("d5", "d6")
-    assert by_name["Extrude 1"].item is not None
+    assert by_name["Extrude1"].parameters == ("d5", "d6")  # the stored name; IR 10 gave `Extrude 1`
+    assert by_name["Extrude1"].item is not None
 
 
 @pytest.fixture(scope="module")
@@ -67,19 +67,20 @@ def saved(tools, tmp_path_factory):
 
 
 def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_parameters(saved):
-    """5 extrude distances follow a parameter (`d125` reads `LatchFrameThickness`, the name it
+    """7 extrude distances follow a parameter, 5 under IR 10 (`d125` reads `LatchFrameThickness`, the name it
     restates) and 23 sketch dimensions do (8 before 0.4.2, when a dimension was matched by value and
     placed by ezf3d's position; the 24th, a `repeated_diameter` over two free circles, is a reference
     since the review of 0.4.2, as the file does not say which circle it is on); the counts and the verification are what they were before the pairing."""
     code, report, linked = saved("Caja parametrica v2.f3d")
     assert code == 0 and report["verification"]["ok"] is True
     assert report["unpaired_features"] == 0
-    assert report["counts"] == {"exact": 21, "inferred": 0, "fallback": 2, "failed": 14, "skipped": 0}
-    extrudes = [
-        (feature, expression) for source, feature, expression in linked if feature.startswith("Extrude")
-    ]
-    assert len(extrudes) == 5
-    assert ("Extrude 7", "LatchFrameThickness") in extrudes
+    # CADIR 11 (cadmpeg 0.7.18): 49 timeline features where IR 10 listed 37; 21 exact, 2 fallback
+    # and 14 failed under IR 10.
+    assert report["counts"] == {"exact": 25, "inferred": 0, "fallback": 24, "failed": 0, "skipped": 0}
+    # The user's own feature names: 7 extrudes follow a parameter (5 under IR 10, named `Extrude N`).
+    extrudes = [(feature, expression) for source, feature, expression in linked if "Extrude" in feature]
+    assert len(extrudes) == 7
+    assert ("Latch Frame Extrude", "LatchFrameThickness") in extrudes
     assert len([x for x in linked if x[0] == "sketch"]) == 23
 
 
@@ -112,7 +113,8 @@ def test_the_saved_mango_revolves_follow_their_angle(saved):
     `d21` and `d30` are plain numbers (`360.0 deg`), so they keep a `fusion_dN` of their own."""
     code, _report, linked = saved("mango para lima.f3d")
     assert code == 0
-    revolves = sorted(expression for source, feature, expression in linked if feature == "Revolve 2")
+    # the stored name; IR 10 gave `Revolve 2`
+    revolves = sorted(expression for source, feature, expression in linked if feature == "Revolve2")
     assert revolves == ["-fusion_d30", "fusion_d21"]
 
 
@@ -218,7 +220,8 @@ def test_the_saved_caja_shows_the_users_names_and_formulas(saved):
     code, report, linked = saved("Caja parametrica v2.f3d")
     assert code == 0 and report["verification"]["ok"] is True
     expressions = {expression for _source, _feature, expression in linked}
-    assert ("Extrude 7", "LatchFrameThickness") in {(f, e) for _s, f, e in linked}
+    # the user's own feature name, which CADIR 11 gives (IR 10 gave `Extrude 7`)
+    assert ("Latch Frame Extrude", "LatchFrameThickness") in {(f, e) for _s, f, e in linked}
     assert "CaseExteriorWidth" in expressions  # a sketch dimension, d7
     assert "HingeDiameter / 2" in expressions  # a formula dimension, d34
     # `d35` is `45 deg`, a plain number, so it keeps a parameter of its own (see the test after this
