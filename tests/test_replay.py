@@ -26,13 +26,14 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
             result, _ctx = replay(design, eng, oracle)
     status = {r.name: r.status for r in result.features}
     assert len(result.features) == 26
-    assert status["Sketch 1"] == "exact"
-    assert status["Extrude 1"] == "exact"
-    assert status["Extrude 2"] == "exact"
+    # the names Fusion stores (CADIR 11); IR 10 gave `Sketch 1`, `Extrude 1`
+    assert status["Sketch1"] == "exact"
+    assert status["Extrude1"] == "exact"
+    assert status["Extrude2"] == "exact"
     assert all(s == "fallback" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
     # `historical_faces`: its own wall, and one this file only shows once ordinal 1 is built
     # (spec section 112).
-    assert status["Extrude 7"] == "fallback"
+    assert status["Extrude7"] == "fallback"
     assert result.fallback_bodies
     assert result.parameter_warnings == []
 

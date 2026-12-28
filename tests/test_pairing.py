@@ -25,7 +25,8 @@ from f3d2solidcraft.pairing import declared_reference
 # every question below would be answered `None` by default and three of these guards would pass
 # without being reached. `corpus-03` is the multi-body holder now: `corpus-03` holds
 # five of its seven bodies (spec section 95).
-SAMPLE_REFERENCE = ["cadmpeg_model", "cadmpeg_model (2)", "cadmpeg_model (3)"]
+# cadmpeg 0.7 exports the sample's one finished body; 0.6 exported three.
+SAMPLE_REFERENCE = ["cadmpeg_model"]
 
 
 def _named(design, name: str):
@@ -33,13 +34,15 @@ def _named(design, name: str):
 
 
 def test_it_says_nothing_when_the_holder_block_does_not_match(design):
-    """`test weird box` declares 5 bodies where its STEP carries 3, so the rule does not hold here.
+    """`test weird box` declares 3 bodies where its STEP carries 1, so the rule does not hold here.
+
+    (5 against 3 under IR 10, which also listed two bodies a later join consumed.)
 
     This is the check that keeps a name which merely happens to be in the list from passing for the
-    rule holding. Without it the first two bodies would pair off `cadmpeg_model` and
-    `cadmpeg_model (2)` on nothing but their position, and the third would go unnamed.
+    rule holding. Without it the first body would pair off `cadmpeg_model` on nothing but its
+    position, and the other two would go unnamed.
     """
-    assert len(design.bodies) == 5, design.bodies
+    assert len(design.bodies) == 3, design.bodies
     assert all(declared_reference(design, f, SAMPLE_REFERENCE) is None for f in design.features if f.outputs)
 
 

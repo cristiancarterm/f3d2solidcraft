@@ -19,8 +19,9 @@ def test_bench_records_and_detects_no_regression(sample_f3d, tools, tmp_path):
     row = results[sample_f3d.name]
     assert row["ok"] is True
     assert row["seconds"] > 0 and row["peak_mb"] > 0
-    # Two of this sample's three bodies are the replay's own under cadmpeg 0.6.8 (spec section 95).
-    assert (row["native"], row["imported"]) == (2, 1)
+    # Its one body is imported under cadmpeg 0.7 (CADIR 11): the two IR 10 counted native were
+    # consumed by a later join. Under 0.6.8 two of three were the replay's own (spec section 95).
+    assert (row["native"], row["imported"]) == (0, 1)
     second = tmp_path / "run2"
     assert main(["bench", str(corpus), "--out", str(second), "--baseline", str(first / "bench.json")]) == 0
 

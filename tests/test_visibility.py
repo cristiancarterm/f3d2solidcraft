@@ -87,10 +87,12 @@ def test_bodies_that_cannot_be_told_apart_stay_visible_and_say_so(sample_f3d, to
     # allocation counter, not a fact about the design — `Body2` and `Body3` now that the trimmed
     # region is translated, `Body1` and `Body2` before it was (spec section 112) — so what is
     # pinned is which pile each body is in.
-    assert len(hidden) == 2 and all(n.startswith("Body") for n in hidden), hidden
-    assert shown == {"cadmpeg_model (3)"}, shown
+    # CADIR 11 (cadmpeg 0.7): the finished sample is one imported solid and two hidden wires, which
+    # the STEP does not carry; the two hidden solids IR 10 rebuilt here were consumed by a join.
+    assert hidden == set(), hidden
+    assert shown == {"cadmpeg_model"}, shown
     # its sketches are told apart with no pairing at all — the replay built them — so the six of
     # eight this file hides are hidden even where its bodies cannot be
     assert _sketches(tools, out) == (8, 2)
     warnings = json.loads(report.read_text())["warnings"]
-    assert "2 of the 4 body(ies) Fusion hides could not be told apart in the design" in " ".join(warnings)
+    assert "2 of the 2 body(ies) Fusion hides could not be told apart in the design" in " ".join(warnings)

@@ -82,8 +82,8 @@ def test_a_client_can_import_a_real_design_through_the_protocol(client, sample_f
     assert result["isError"] is False, result
     structured = result["structuredContent"]
     assert structured["verified"] is True
-    # Two of the three are the replay's own under cadmpeg 0.6.8 (spec section 95).
-    assert structured["bodies"] == {"native": 2, "imported": 1}
+    # One body, imported, under cadmpeg 0.7 (CADIR 11); two of three were native under 0.6.8.
+    assert structured["bodies"] == {"native": 0, "imported": 1}
     assert structured["counts"]["exact"] >= 2
     assert out.is_file() and out.stat().st_size > 0
     # the report lands beside the design when the call does not say where
