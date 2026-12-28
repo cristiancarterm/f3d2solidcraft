@@ -495,6 +495,14 @@ class Shell:
 
 
 @dataclass(frozen=True)
+class Mesh:
+    """A triangle mesh in the root's coordinates, millimetres: what a Fusion mesh base feature holds."""
+
+    vertices: tuple[Vec3, ...]
+    triangles: tuple[tuple[int, int, int], ...]
+
+
+@dataclass(frozen=True)
 class Feature:
     ordinal: int
     name: str
@@ -528,6 +536,7 @@ class Feature:
     # solid stands, which is why `map_primitive` measures that off the original (spec section 85).
     shell: Shell | None = None
     primitive: dict | None = None
+    meshes: tuple[Mesh, ...] = ()  # a mesh base feature: the meshes it holds
     parameters: tuple[str, ...] = ()
     # The object id of the timeline item that places this feature, read off the end of its cadmpeg
     # id (`…:Extrude3:1234`). It is what pairs the feature with the record ezf3d reads its parameters

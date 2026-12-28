@@ -850,13 +850,41 @@ def _pattern(v: dict) -> dict:
     }
 
 
-def _stored(v: dict) -> dict:
+def _stored(v: dict, meshes: dict[str, dict]) -> dict:
     origin, _ = _tagged(v.get("origin"))
     bodies = [b for b in _list(v.get("bodies")) if isinstance(b, str)]
     if origin == "base" and bodies:
         return {"definition": "base_feature", "bodies": {"kind": "resolved", "value": {"bodies": bodies}}}
-    # A mesh base feature contributes tessellations and no body: there is no B-rep to carry over.
+    # A mesh base feature contributes tessellations and no body: the mesh is what it holds.
+    held = [meshes.get(t) for t in _list(v.get("tessellations"))]
+    if origin == "base" and held and all(held):
+        return {"definition": "mesh_base_feature", "meshes": held}
     return {"definition": "native", "kind": f"stored:{origin or 'unknown'}"}
+
+
+def _root_meshes(model: dict, root: object) -> dict[str, dict]:
+    """The tessellations the root definition holds, by id, as vertices and triangles in millimetres.
+
+    Only the root's: a mesh of another definition sits wherever that component is placed, which this
+    does not read. A mesh with a triangle naming a vertex it does not list is left out.
+    """
+    out = {}
+    for t in _list(model.get("tessellations")):
+        t = _dict(t)
+        if _dict(t.get("of")).get("definition") != root or not isinstance(t.get("id"), str):
+            continue
+        mesh = _dict(t.get("mesh"))
+        vertices = [_vec(p) for p in _list(mesh.get("vertices"))]
+        triangles = [_list(_dict(tri).get("corners")) for tri in _list(mesh.get("triangles"))]
+        if not vertices or not triangles or not all(vertices):
+            continue
+        if any(
+            len(c) != 3 or not all(isinstance(i, int) and 0 <= i < len(vertices) for i in c)
+            for c in triangles
+        ):
+            continue
+        out[t["id"]] = {"vertices": vertices, "triangles": triangles}
+    return out
 
 
 def _resolved(selection: object, kind: str) -> list[str] | None:
@@ -1085,7 +1113,14 @@ def _delete_bodies(v: dict) -> dict:
 
 
 def _definition(
-    fid: str, f: dict, values: _Values, entities: dict, loops: dict, topologies: dict, before: dict
+    fid: str,
+    f: dict,
+    values: _Values,
+    entities: dict,
+    loops: dict,
+    topologies: dict,
+    before: dict,
+    meshes: dict,
 ) -> dict:
     kind, value = _tagged(_dict(f.get("definition")).get("operation"))
     v = _dict(value)
@@ -1102,7 +1137,7 @@ def _definition(
     if kind == "pattern":
         return _pattern(v)
     if kind == "stored":
-        return _stored(v)
+        return _stored(v, meshes)
     if kind == "loft":
         return _loft(v, values, entities, loops)
     if kind == "revolve":
@@ -1222,6 +1257,8 @@ def translate(doc: dict) -> dict:
     loops: dict[str, list[list[dict]]] = {}
     topologies: dict[str, dict] = {}
     states = _States(design, geometry)
+    root = next((_dict(s).get("definition") for s in _list(design.get("scopes"))), None)
+    meshes = _root_meshes(model, root)
     shown = _sketch_visibility(_dict(_dict(doc.get("native")).get("f3d")).get("design_sketch_placements"))
     raw = {
         f["id"]: f
@@ -1238,7 +1275,7 @@ def translate(doc: dict) -> dict:
             "id": ident,
             "ordinal": ordinal,
             "suppressed": values.flag(f.get("suppressed")) is True,
-            "definition": _definition(ident, f, values, entities, loops, topologies, before),
+            "definition": _definition(ident, f, values, entities, loops, topologies, before, meshes),
         }
         label = feature_label(ident)
         if isinstance(f.get("name"), str):
@@ -1257,7 +1294,6 @@ def translate(doc: dict) -> dict:
             before = after
         features.append(record)
     owners = {f["id"]: f.get("product_definition") for f in features}
-    root = next((_dict(s).get("definition") for s in _list(design.get("scopes"))), None)
     definitions = []
     # CADIR 11 always lists the root definition, where IR 10 listed none for a design kept in its root
     # component; the component tree is only one where some definition is placed by an occurrence.

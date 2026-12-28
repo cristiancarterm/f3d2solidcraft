@@ -21,6 +21,7 @@ from f3d2solidcraft.model import (
     Frame,
     Loft,
     LoftSection,
+    Mesh,
     ModelParameter,
     Occurrence,
     Paint,
@@ -141,6 +142,14 @@ def _regions(value: dict) -> tuple[tuple[int, tuple[int, ...]], ...]:
             return ()  # malformed: the mapper reports it unsupported instead of the reader failing
         parsed.append((outer, tuple(holes)))
     return tuple(parsed)
+
+
+def _meshes(defn: dict) -> tuple[Mesh, ...]:
+    """The meshes a mesh base feature holds, as the CADIR 11 translation hands them over."""
+    return tuple(
+        Mesh(tuple(tuple(map(float, v)) for v in m["vertices"]), tuple(tuple(t) for t in m["triangles"]))
+        for m in defn.get("meshes") or []
+    )
 
 
 def _name(value: object) -> str | None:
@@ -1065,6 +1074,7 @@ def parse_records(data: dict) -> CadirParts:
                 edge_op=_edge_op(defn, edge_points),
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
                 primitive=_dict(defn.get("solid")) if kind == "primitive" else None,
+                meshes=_meshes(defn) if kind == "mesh_base_feature" else (),
                 item=_item_of(f.get("id")),
             )
         )

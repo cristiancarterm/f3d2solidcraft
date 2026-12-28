@@ -1010,3 +1010,36 @@ def test_a_fillet_on_the_edges_of_a_face_names_every_edge_that_bounds_it_in_its_
     # an edge excluded from the rule leaves the set to the measured path
     rule["excluded"] = [seed]
     assert parse_cadir(doc).features[1].edge_op.edge_points == ()
+
+
+TETRA = (
+    [_xyz(0, 0, 0), _xyz(6, 0, 0), _xyz(0, 6, 0), _xyz(0, 0, 6)],
+    [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+)
+
+
+def _mesh_document(of: str = ROOT) -> dict:
+    vertices, triangles = TETRA
+    stored = {"bodies": [], "tessellations": ["mesh#1"], "origin": {"kind": "base"}}
+    doc = document([feature(fid("BaseFeature", 1, 70), "Mesh1", "stored", stored)])
+    doc["model"]["tessellations"] = [
+        {
+            "id": "mesh#1",
+            "of": {"kind": "definition", "definition": of},
+            "mesh": {
+                "kind": "corner_shaded_list",
+                "vertices": vertices,
+                "triangles": [{"corners": t, "normals": []} for t in triangles],
+            },
+        }
+    ]
+    return doc
+
+
+def test_a_mesh_base_feature_carries_the_triangles_of_its_tessellation():
+    f = parse_cadir(_mesh_document()).features[0]
+    assert f.definition_kind == "mesh_base_feature"
+    ((vertices, triangles),) = [(m.vertices, m.triangles) for m in f.meshes]
+    assert vertices[1] == (6.0, 0.0, 0.0) and triangles[3] == (1, 2, 3)
+    # a mesh held by another component's definition would need its placement: not read
+    assert parse_cadir(_mesh_document(of="f3d:model:product-definition#other")).features[0].meshes == ()
