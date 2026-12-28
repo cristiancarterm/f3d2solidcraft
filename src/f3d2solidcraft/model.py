@@ -366,6 +366,8 @@ class Combine:
     target_count: int
     tool_count: int
     state_bodies: int | None = None
+    # The tool bodies where the file resolves them all (CADIR 11 does; IR 10 gave an opaque set).
+    tool_bodies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

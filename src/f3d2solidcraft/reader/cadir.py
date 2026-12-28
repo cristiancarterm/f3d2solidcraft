@@ -304,6 +304,9 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
         target_count=count,
         tool_count=tool_count,
         state_bodies=state_bodies,
+        tool_bodies=tuple(tool_value)
+        if isinstance(tool_value, list) and all(isinstance(t, str) for t in tool_value)
+        else (),
     )
 
 
