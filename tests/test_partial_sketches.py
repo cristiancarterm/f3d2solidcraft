@@ -57,14 +57,13 @@ def test_a_feature_will_not_build_on_it(design, tools, tmp_path):
 def test_a_sketch_with_no_curves_at_all_still_builds(design, tools, tmp_path):
     """Nothing to draw is not the same as nothing drawable, and the bench is what caught it.
 
-    Three corpus sketches hold points and no curves — `test weird box`'s ordinals 6 and 7 and
-    `soporte controles`'s ordinal 3 — and they build empty and `exact` as they always have. Guarding
+    Corpus sketches hold no curves — `test weird box`'s ordinals 6 and 7, which CADIR 11 lists with
+    no entity at all (IR 10 gave each an origin point) — and they build empty and `exact` as they
+    always have. Guarding
     the all-refused case on `not drawable` alone took all three down to `this sketch has nothing to
     draw`, which the suite did not notice and the bench did: `rebuilt features 11 -> 9`.
     """
-    empty = next(
-        s for s in design.sketches.values() if s.entities and all(e.kind == "point" for e in s.entities)
-    )
+    empty = next(s for s in design.sketches.values() if all(e.kind == "point" for e in s.entities))
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         ctx = Context(
