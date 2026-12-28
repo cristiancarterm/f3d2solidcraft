@@ -192,6 +192,11 @@ class Extrude:
     # 6.1). Kept whatever `profile_kind` the reader could translate them to, so a mapper that builds
     # the profile from the file's own boundaries has them all; empty where the file picks no region.
     region_picks: tuple[RegionPick, ...] = ()
+    # A `historical_faces` profile: per face a point inside it, its outward normal and the body it is
+    # on, all in that body's component coordinates. Empty when the faces could not be drawn.
+    face_points: tuple[Vec3, ...] = ()
+    face_normals: tuple[Vec3, ...] = ()
+    face_bodies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

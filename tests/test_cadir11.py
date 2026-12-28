@@ -1050,3 +1050,54 @@ def test_a_mesh_base_feature_carries_the_triangles_of_its_tessellation():
     assert vertices[1] == (6.0, 0.0, 0.0) and triangles[3] == (1, 2, 3)
     # a mesh held by another component's definition would need its placement: not read
     assert parse_cadir(_mesh_document(of="f3d:model:product-definition#other")).features[0].meshes == ()
+
+
+def _on_faces(picks):
+    geometry = _face_geometry()
+    # f9 is the square at z = 3; its plane's normal points down and the face is reversed: outward is up
+    geometry["surfaces"] = [
+        {
+            "id": "p",
+            "geometry": {
+                "kind": "solved",
+                "value": {
+                    "kind": "plane",
+                    "origin": _xyz(0, 0, 3),
+                    "normal": _xyz(0, 0, -1),
+                    "u_axis": _xyz(1, 0, 0),
+                },
+            },
+        }
+    ]
+    geometry["faces"][0]["sense"] = "reversed"
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Extrude", 2, 31), "Extrude2", "extrude", extrude(picks)),
+        ],
+        geometry=geometry,
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    return parse_cadir(doc).features[1].extrude
+
+
+def test_a_face_profile_carries_a_point_inside_the_face_and_its_outward_normal():
+    ex = _on_faces(
+        [{"target": {"kind": "native", "value": {}}, "resolved": [{"kind": "face", "value": "f9"}]}]
+    )
+    assert ex.profile_kind == "historical_faces"
+    ((point,),) = [ex.face_points]
+    assert point[2] == pytest.approx(3.0) and 0 < point[0] < 10 and 0 < point[1] < 10
+    assert ex.face_normals == ((0.0, 0.0, 1.0),)
+
+
+def test_a_face_named_only_by_its_plane_is_the_one_face_of_the_state_in_that_plane():
+    witness = {"curves": [], "surface": {"kind": "plane", "origin": _xyz(4, 4, 3), "normal": _xyz(0, 0, 1)}}
+    ex = _on_faces([{"target": {"kind": "native", "value": {}}, "witness": witness}])
+    assert ex.profile_kind == "historical_faces" and len(ex.face_points) == 1
+    witness["surface"]["origin"] = _xyz(4, 4, 5)
+    assert (
+        _on_faces([{"target": {"kind": "native", "value": {}}, "witness": witness}]).profile_kind == "native"
+    )

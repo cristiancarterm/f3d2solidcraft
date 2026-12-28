@@ -152,6 +152,12 @@ def _meshes(defn: dict) -> tuple[Mesh, ...]:
     )
 
 
+def _vec3(value: object) -> tuple[float, float, float] | None:
+    if isinstance(value, list) and len(value) == 3 and all(_number(c) is not None for c in value):
+        return (float(value[0]), float(value[1]), float(value[2]))
+    return None
+
+
 def _name(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
@@ -565,6 +571,10 @@ def _extrude(
     start = defn.get("start") if isinstance(defn.get("start"), dict) else {"kind": "profile_plane"}
     offset = _number(start.get("length"))
     second_length = second.get("length") if second.get("kind") == "blind" else None
+    # A face profile: a point inside each face, its outward normal and its body (`_face_profile`).
+    held = [_dict(h) for h in value.get("held") or []] if profile.get("kind") == "historical_faces" else []
+    if not all(_vec3(h.get("point")) and _vec3(h.get("normal")) for h in held):
+        held = []
     trimmed = _trimmed_regions(value)
     to_face: tuple[tuple[float, float, float], ...] = ()
     face = termination.get("face") if termination.get("kind") == "to_face" else None
@@ -602,6 +612,9 @@ def _extrude(
         ),
         region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
         region_picks=_region_picks(value.get("picks")),
+        face_points=tuple(_vec3(h.get("point")) for h in held),
+        face_normals=tuple(_vec3(h.get("normal")) for h in held),
+        face_bodies=tuple(str(h.get("body") or "") for h in held),
         selection_count=_selection_count(value, groups),
     )
 

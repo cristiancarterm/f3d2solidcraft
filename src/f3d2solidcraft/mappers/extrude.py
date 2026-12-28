@@ -1387,6 +1387,51 @@ def _extrude_checked(
     return out, None
 
 
+def _from_faces(feature: Feature, ctx: Context) -> list[str]:
+    """Extrude planar faces of a body the file names, each picked by a point inside it.
+
+    `solid.extrude` takes a body face as its profile (`faces`), and its `positive` runs along the
+    face's outward normal (measured on SolidCraft 0.75.0: the top of a 10 mm box extruded 3 mm spans
+    z 10..13, its bottom -3..0). Fusion's profile normal for a face is that same outward normal
+    (read on a public design: its offset face extrude lands on the outward side). The points are in
+    the coordinates of the component holding each face's body and are carried into the world.
+    Nothing is guessed, so it is `exact`.
+    """
+    from f3d2solidcraft.mappers.components import holder_of, world_transform
+
+    ex = feature.extrude
+    if not ex.face_points:
+        raise Unsupported("the file names faces for this profile that the reader could not draw")
+    if ex.op not in _OPERATIONS:
+        raise Unsupported(f"extrude operation {ex.op}")
+    extent, warnings = _extent(ctx, feature)
+    points = []
+    for point, body in zip(ex.face_points, ex.face_bodies):
+        placement = world_transform(ctx, holder_of(ctx, body) or "")
+        if placement is not None:
+            point = tuple(
+                sum(placement[i][k] * point[k] for k in range(3)) + placement[i][3] for i in range(3)
+            )
+        points.append(list(point))
+    operation = _OPERATIONS[ex.op]
+    targets = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    params = {
+        "faces": points,
+        **extent,
+        "direction": "negative" if ex.reversed else "positive",
+        "operation": operation,
+        "name": feature.name,
+        "touching": JOIN_TOUCHING,
+    }
+    if operation != "new":
+        if not targets:
+            raise no_target(ctx, operation)
+        params["targets"] = targets
+    out = ctx.engine.execute("solid.extrude", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
+
+
 @register("Extrude")
 @definition("extrude")
 def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[str]]:
@@ -1419,6 +1464,8 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         _to_face_distance(ctx, feature)
     if ex.termination == "blind" and ex.length_mm is None:
         raise Unsupported("the file gives this extrude a blind extent and no length to build it to")
+    if ex.profile_kind == "historical_faces":
+        return _from_faces(feature, ctx)
     supported = ex.sketch is not None and (
         ex.profile_kind == "sketch_profiles"
         # A `sketch_regions` extrude is supported when the file names its loops, and also when it

@@ -29,6 +29,8 @@ import math
 import re
 from urllib.parse import unquote
 
+from f3d2solidcraft.geometry import interior_point, polygon_area
+
 # The IR this translation reads: the one cadmpeg 0.7 writes. A string in the dump, "ir_version": "11".
 CADIR_VERSION = "11"
 
@@ -554,7 +556,7 @@ def _segment(use: dict, geometry: dict) -> dict | None:
     }
 
 
-def _opaque_profile(picks: list) -> dict | None:
+def _opaque_profile(picks: list, before: dict) -> dict | None:
     targets = [_tagged(_dict(p).get("target")) for p in picks]
     if not picks or any(kind != "native" for kind, _ in targets):
         return None
@@ -562,13 +564,29 @@ def _opaque_profile(picks: list) -> dict | None:
     sketches = {s for kind, s in within if kind == "sketch" and isinstance(s, str)}
     if len(sketches) == 1 and all(kind == "sketch" for kind, _ in within):
         return {"kind": "sketch", "value": next(iter(sketches))}
-    resolved = [_dict(r) for p in picks for r in _list(_dict(p).get("resolved"))]
-    if all(_list(_dict(p).get("resolved")) for p in picks) and all(r.get("kind") == "face" for r in resolved):
-        return {"kind": "historical_faces", "value": {"faces": [r.get("value") for r in resolved]}}
-    return None
+    faces = []
+    for p in picks:
+        named = [_dict(r) for r in _list(_dict(p).get("resolved"))]
+        if named:
+            if len(named) != 1 or named[0].get("kind") != "face":
+                return None
+            faces.append(named[0].get("value"))
+        else:
+            # A face in another occurrence's context comes with no resolution, only the plane of its
+            # witness: the one face of the input state in that plane is the face.
+            faces.append(_witnessed_face(before, _dict(p).get("witness")))
+    if not all(isinstance(f, str) for f in faces):
+        return None
+    held = [_face_profile(before, f) for f in faces]
+    value: dict = {"faces": faces}
+    if all(held):
+        value["held"] = held
+    return {"kind": "historical_faces", "value": value}
 
 
-def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[list[dict]]]) -> dict:
+def _profile(
+    profile: object, entities: dict[str, dict], loops: dict[str, list[list[dict]]], before: dict
+) -> dict:
     """An extrude's `ProfileRef` as the IR 10 profile the parser reads, with the picks kept beside it.
 
     Every pick a sketch region of one sketch:
@@ -582,7 +600,7 @@ def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[l
     """
     kind, value = _tagged(_dict(profile).get("picks"))
     picks = _list(value) if kind == "named" else []
-    opaque = _opaque_profile(picks)
+    opaque = _opaque_profile(picks, before)
     if opaque is not None:
         return opaque
     regions = []
@@ -668,7 +686,7 @@ def _limit(limit: object, values: _Values) -> dict:
     return {"kind": kind or "unknown"}
 
 
-def _extrude(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
+def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
     span, sv = _tagged(v.get("span"))
     sv = _dict(sv)
     if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
@@ -693,7 +711,7 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
         start.update(length=values.number(ov), parameter=name, negated=negated)
     return {
         "definition": "extrude",
-        "profile": _profile(v.get("profile"), entities, loops),
+        "profile": _profile(v.get("profile"), entities, loops, before),
         "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
         "extent": extent,
         "start": start,
@@ -916,7 +934,7 @@ def _operation(output: object) -> str:
     return op or "unknown"
 
 
-def _loft(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
+def _loft(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
     """A loft as IR 10 gave it: each section the sketch its picked region lies in, the picks beside it.
 
     A section is a profile of sketch regions (CADIR 11 spec section 6.3); one whose picks are not the
@@ -927,7 +945,9 @@ def _loft(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
     for section in _list(v.get("sections")):
         form = _dict(_dict(section).get("form"))
         profile = (
-            _profile(form, entities, loops) if form.get("kind") == "profile" else {"kind": form.get("kind")}
+            _profile(form, entities, loops, before)
+            if form.get("kind") == "profile"
+            else {"kind": form.get("kind")}
         )
         kind, pv = profile.get("kind") or "unknown", _dict(profile.get("value"))
         if kind == "sketch_regions":
@@ -951,7 +971,7 @@ def _loft(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
     }
 
 
-def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
+def _revolve(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
     """A revolve in IR 10's `construction` form: profile, axis, extent and solid, the operation beside them."""
     span, sv = _tagged(v.get("span"))
     sv = _dict(sv)
@@ -965,7 +985,7 @@ def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
     resolved = _dict(_dict(v.get("axis")).get("resolved"))
     op = _operation(v.get("output"))
     body, _ = _tagged(_dict(v.get("output")).get("body"))
-    profile = _profile(v.get("profile"), entities, loops)
+    profile = _profile(v.get("profile"), entities, loops, before)
     return {
         "definition": "revolve",
         "construction": {
@@ -1020,7 +1040,13 @@ def _vec(value: object) -> tuple[float, float, float] | None:
 
 
 def _edge_interior(state: dict, edge_id: object) -> dict | None:
-    """A point inside a B-rep edge: its carrier curve at the middle of the edge's parameter range.
+    """A point inside a B-rep edge: its carrier curve at the middle of the edge's parameter range."""
+    points = _edge_points(state, edge_id, [0.5])
+    return dict(zip("xyz", points[0])) if points else None
+
+
+def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple] | None:
+    """Points of a B-rep edge at these fractions of its parameter range, or None.
 
     A line at `origin + t * direction`, a circle at angle t from its reference direction about its
     axis (CADIR 11 spec section 4.2). Any other curve gives none: its parameter is not read here.
@@ -1032,13 +1058,13 @@ def _edge_interior(state: dict, edge_id: object) -> dict | None:
     )
     if len(bounds) != 2 or any(_number(b) is None for b in bounds):
         return None
-    t = (bounds[0] + bounds[1]) / 2
+    ts = [bounds[0] + s * (bounds[1] - bounds[0]) for s in steps]
     curve = _dict(curve)
     if kind == "line":
         origin, direction = _vec(curve.get("origin")), _vec(curve.get("direction"))
         if origin is None or direction is None:
             return None
-        point = [o + t * d for o, d in zip(origin, direction)]
+        return [tuple(o + t * d for o, d in zip(origin, direction)) for t in ts]
     elif kind == "circle":
         center, axis, ref = (
             _vec(curve.get("center")),
@@ -1048,15 +1074,101 @@ def _edge_interior(state: dict, edge_id: object) -> dict | None:
         radius = _number(curve.get("radius"))
         if center is None or axis is None or ref is None or radius is None:
             return None
-        side = (
-            axis[1] * ref[2] - axis[2] * ref[1],
-            axis[2] * ref[0] - axis[0] * ref[2],
-            axis[0] * ref[1] - axis[1] * ref[0],
-        )
-        point = [c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side)]
-    else:
+        side = _cross3(axis, ref)
+        return [
+            tuple(c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side))
+            for t in ts
+        ]
+    return None
+
+
+# How many points a curved edge is drawn with when a face's boundary is turned into a polygon.
+_EDGE_SAMPLES = 8
+# How far apart a witness plane and a face's plane may sit and still be the same plane, in mm.
+_PLANE_DUST = 1e-6
+
+
+def _plane_of(state: dict, face: str) -> tuple[tuple, tuple, tuple] | None:
+    """A planar face's plane: a point on it, its outward normal and the surface's u axis, or None."""
+    record = _dict(state["faces"].get(face))
+    kind, plane = _tagged(
+        _dict(_dict(state["surfaces"].get(record.get("surface"))).get("geometry")).get("value")
+    )
+    plane = _dict(plane)
+    origin, normal, u_axis = _vec(plane.get("origin")), _vec(plane.get("normal")), _vec(plane.get("u_axis"))
+    if kind != "plane" or origin is None or normal is None or u_axis is None:
         return None
-    return dict(zip("xyz", point))
+    if record.get("sense") == "reversed":
+        normal = tuple(-c for c in normal)
+    return origin, normal, u_axis
+
+
+def _face_profile(state: dict, face: str) -> dict | None:
+    """A planar face as an extrude profile: a point inside it, its outward normal and its body.
+
+    The point is found the way a sketch region's is: each loop of the face drawn as a polygon in the
+    face's plane (its edges in the order its coedges run them), and `interior_point` asked for a point
+    inside the largest and outside the others. None for a face this cannot draw.
+    """
+    plane = _plane_of(state, face) if face in state["faces"] else None
+    if plane is None:
+        return None
+    origin, normal, u_axis = plane
+    v_axis = _cross3(normal, u_axis)
+    rings = []
+    for loop in _list(_dict(_dict(state["faces"][face]).get("loops")).get("loops")):
+        ring = []
+        for c in _list(_dict(_dict(state["loops"].get(loop)).get("boundary")).get("coedges")):
+            coedge = _dict(state["coedges"].get(c))
+            steps = [i / _EDGE_SAMPLES for i in range(_EDGE_SAMPLES)]
+            if coedge.get("sense") == "reversed":
+                steps = [1 - s for s in steps]
+            points = _edge_points(state, coedge.get("edge"), steps)
+            if points is None:
+                return None
+            ring += [
+                (
+                    sum((p - o) * u for p, o, u in zip(q, origin, u_axis)),
+                    sum((p - o) * v for p, o, v in zip(q, origin, v_axis)),
+                )
+                for q in points
+            ]
+        if len(ring) < 3:
+            return None
+        rings.append(ring)
+    if not rings:
+        return None
+    rings.sort(key=polygon_area, reverse=True)
+    inside = interior_point(rings[0], [], excluded=rings[1:])
+    if inside is None:
+        return None
+    point = [o + inside[0] * u + inside[1] * v for o, u, v in zip(origin, u_axis, v_axis)]
+    shell = _dict(state["shells"].get(_dict(state["faces"][face]).get("shell")))
+    body = _dict(state["regions"].get(shell.get("region"))).get("body")
+    return {"face": face, "point": point, "normal": list(normal), "body": body}
+
+
+def _witnessed_face(state: dict, witness: object) -> str | None:
+    """The one face of the state lying in the plane a pick's witness gives, or None."""
+    surface = _dict(_dict(witness).get("surface"))
+    origin, normal = _vec(surface.get("origin")), _vec(surface.get("normal"))
+    if surface.get("kind") != "plane" or origin is None or normal is None:
+        return None
+    found = []
+    for face in state["faces"]:
+        plane = _plane_of(state, face)
+        if plane is None:
+            continue
+        o, n, _ = plane
+        if abs(abs(sum(a * b for a, b in zip(n, normal))) - 1.0) > _PLANE_DUST:
+            continue
+        if abs(sum((a - b) * c for a, b, c in zip(origin, o, n))) <= _PLANE_DUST:
+            found.append(face)
+    return found[0] if len(found) == 1 else None
+
+
+def _cross3(a, b) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
 def _face_edges(state: dict, face: str) -> list[str]:
@@ -1133,7 +1245,7 @@ def _definition(
     if kind == "sketch":
         return {"definition": "sketch", "sketch": {"space": "planar", "sketch": value}}
     if kind == "extrude":
-        return _extrude(v, values, entities, loops)
+        return _extrude(v, values, entities, loops, before)
     if kind == "fillet":
         return _fillet(fid, v, values, topologies, before)
     if kind == "chamfer":
@@ -1145,9 +1257,9 @@ def _definition(
     if kind == "stored":
         return _stored(v, meshes)
     if kind == "loft":
-        return _loft(v, values, entities, loops)
+        return _loft(v, values, entities, loops, before)
     if kind == "revolve":
-        return _revolve(v, values, entities, loops)
+        return _revolve(v, values, entities, loops, before)
     if kind == "combine":
         return _combine(v)
     if kind == "shell":
