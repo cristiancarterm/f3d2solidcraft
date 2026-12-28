@@ -35,10 +35,10 @@ def _convert(source: Path, tmp_path: Path, stem: str) -> tuple[Path, dict]:
 def test_a_file_whose_every_sketch_has_a_feature_gains_nothing(sample_f3d, tools, tmp_path):
     """The sample's eight sketches all belong to features, so this step finds none to build.
 
-    It is the control: the list is empty and the eight names are the file's own, with the space.
+    It is the control: the list is empty and the eight names are the file's own (`Sketch1`, as Fusion stores them).
     """
     out = tmp_path / "box.solidcraft"
     report = tmp_path / "box.report.json"
     assert main(["convert", str(sample_f3d), "-o", str(out), "--report", str(report)]) == 0
     assert json.loads(report.read_text())["sketches"] == []
-    assert sorted(str(s["name"]) for s in _sketches(tools, out)) == sorted(f"Sketch {n}" for n in range(1, 9))
+    assert sorted(str(s["name"]) for s in _sketches(tools, out)) == sorted(f"Sketch{n}" for n in range(1, 9))

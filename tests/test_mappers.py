@@ -4,7 +4,7 @@ import re
 import pytest
 
 from f3d2solidcraft.engine import Engine
-from f3d2solidcraft.mappers import JOIN_TOUCHING, MAPPERS, Context
+from f3d2solidcraft.mappers import JOIN_TOUCHING, MAPPERS, Context, Unsupported
 from f3d2solidcraft.mappers.params import (
     _rewrite,
     add_parameters,
@@ -102,7 +102,7 @@ def test_an_extrude_matches_the_original_and_follows_its_parameter(ctx):
     by_ordinal = _by_ordinal(ctx)
     MAPPERS["Sketch"](by_ordinal[4], ctx)
     extrude = by_ordinal[5]
-    assert extrude.name == "Extrude 3"
+    assert extrude.name == "Extrude3"  # the stored name; IR 10 gave the display name `Extrude 3`
     assert extrude.extrude.distance_param == "d11"
     MAPPERS["Extrude"](extrude, ctx)
     body = ctx.engine.measure()["bodies"][0]
@@ -117,20 +117,19 @@ def test_an_extrude_matches_the_original_and_follows_its_parameter(ctx):
 
 
 def test_reversed_extrude_with_negative_parameter(ctx):
+    """`Extrude5` is reversed and driven by a negative parameter, and it makes a **surface**.
+
+    IR 10 read it as a region extrude and the mapper built a solid between z = -15 and 0. CADIR 11
+    says what it is: a sheet body from picked curves beside the region, which the reader keeps
+    `native`. So it is refused rather than built as a solid Fusion does not have.
+    """
     add_parameters(ctx)
-    extrude5 = next(f for f in ctx.design.features if f.name == "Extrude 5")
+    extrude5 = next(f for f in ctx.design.features if f.name == "Extrude5")
     assert extrude5.extrude.reversed is True
     assert extrude5.extrude.distance_param == "d19"
-    sketch_feature = next(
-        f for f in ctx.design.features if f.tag == "Sketch" and f.sketch == extrude5.extrude.sketch
-    )
-    MAPPERS["Sketch"](sketch_feature, ctx)
-    MAPPERS["Extrude"](extrude5, ctx)
-    name = ctx.body_names[extrude5.outputs[0]]
-    body = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
-    assert body["volume_mm3"] > 0
-    assert body["bbox"]["min"][2] == pytest.approx(-15.0, abs=0.01)
-    assert body["bbox"]["max"][2] == pytest.approx(0.0, abs=0.01)
+    assert extrude5.extrude.length_mm == pytest.approx(15.0)
+    with pytest.raises(Unsupported, match="profile kind native"):
+        MAPPERS["Extrude"](extrude5, ctx)
 
 
 def test_extrude_without_its_parameter_warns_it_is_not_parametric(ctx):
@@ -187,7 +186,7 @@ def test_a_datum_plane_under_a_spanish_label_is_routed_by_its_definition(tools, 
 
 
 def test_a_canvas_is_recorded_as_making_no_geometry(tools, corpus_design, tmp_path):
-    """`soporte controles` `Lienzo 1`: a reference image on a plane, with no body of its own.
+    """`soporte controles` `IMG_0407` (IR 10 called it `Lienzo 1`): a reference image on a plane, with no body of its own.
 
     It was reported `failed`, which reads as something that should have worked. Nothing is wrong
     with it: a canvas makes no geometry, and it condemns no body either (it has no outputs). It is
@@ -199,7 +198,7 @@ def test_a_canvas_is_recorded_as_making_no_geometry(tools, corpus_design, tmp_pa
         eng.new_design()
         result, _ctx = replay(design, eng)
     canvas = {r.ordinal: r for r in result.features}[0]
-    assert (canvas.name, canvas.tag) == ("Lienzo 1", "Lienzo")
+    assert (canvas.name, canvas.tag) == ("IMG_0407", "Lienzo")  # the name the canvas is stored under
     assert canvas.status == "skipped", (canvas.status, canvas.detail)
     assert "makes no geometry" in canvas.detail, canvas.detail
 
@@ -217,8 +216,8 @@ def test_a_nurbs_sketch_is_rebuilt_as_a_control_point_spline(tools, corpus_desig
     """
 
     for filename, ordinal, name in (
-        ("mango para lima.f3d", 1, "Sketch 1"),
-        ("soporte controles.f3d", 1, "Boceto 3"),
+        ("mango para lima.f3d", 1, "Sketch1"),  # stored names; IR 10 gave `Sketch 1`, `Boceto 3`
+        ("soporte controles.f3d", 1, "Boceto3"),
     ):
         design = corpus_design(filename)
         with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
