@@ -435,7 +435,9 @@ def _pattern_relation(v: dict) -> dict:
     return {"kind": f"{layout or 'unknown'}_pattern", "pattern": pattern}
 
 
-def _sketch(s: dict, loops: list[list[dict]]) -> dict:
+def _sketch(s: dict, loops: list[list[dict]], shown: dict[str, bool]) -> dict:
+    """A sketch as IR 10 gave it. Its visibility is not a CADIR 11 field: the Fusion codec keeps it on
+    the placement record the sketch's `native_ref` names, and a sketch with none is shown."""
     kind, _ = _tagged(s.get("plane"))
     resolved = _dict(_dict(s.get("plane")).get("resolved"))
     placement: dict = {"kind": kind or "unknown"}
@@ -448,7 +450,22 @@ def _sketch(s: dict, loops: list[list[dict]]) -> dict:
                 "u_axis": resolved.get("x_axis"),
             },
         }
-    return {"id": s.get("id"), "name": s.get("name"), "placement": placement, "profiles": loops}
+    return {
+        "id": s.get("id"),
+        "name": s.get("name"),
+        "placement": placement,
+        "profiles": loops,
+        "visible": shown.get(s.get("native_ref"), True),
+    }
+
+
+def _sketch_visibility(placements: object) -> dict[str, bool]:
+    shown = {}
+    for p in _list(placements):
+        visible = _dict(_dict(p).get("visibility")).get("visible")
+        if isinstance(visible, bool) and isinstance(_dict(p).get("id"), str):
+            shown[p["id"]] = visible
+    return shown
 
 
 # --- profiles -------------------------------------------------------------------------------------
@@ -624,20 +641,13 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
         extent = {"kind": span or "unknown"}
     direction, dv = _tagged(v.get("direction"))
     reversed_ = direction == "profile_normal" and values.flag(_dict(dv).get("reversed")) is True
-    boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
-    op = (
-        "new_body"
-        if boolean == "new_body"
-        else _tagged(_dict(bv).get("op"))[0]
-        if boolean == "apply"
-        else None
-    )
+    op = _operation(v.get("output"))
     return {
         "definition": "extrude",
         "profile": _profile(v.get("profile"), entities, loops),
         "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
         "extent": extent,
-        "op": op or "unknown",
+        "op": op,
     }
 
 
@@ -775,6 +785,50 @@ def _resolved(selection: object, kind: str) -> list[str] | None:
     return out
 
 
+def _operation(output: object) -> str:
+    """The boolean an output applies, in IR 10's words: `new_body` or the op (`join`, `cut`, ...)."""
+    boolean, bv = _tagged(_dict(output).get("boolean"))
+    if boolean == "new_body":
+        return "new_body"
+    op = _tagged(_dict(bv).get("op"))[0] if boolean == "apply" else None
+    return op or "unknown"
+
+
+def _loft(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
+    """A loft as IR 10 gave it: each section the sketch its picked region lies in, the picks beside it.
+
+    A section is a profile of sketch regions (CADIR 11 spec section 6.3); one whose picks are not the
+    regions of a single sketch keeps the kind `_profile` gave it, which no mapper takes as a section.
+    CADIR 11 has no ruled or linearize switch on a loft, so both read false.
+    """
+    sections = []
+    for section in _list(v.get("sections")):
+        form = _dict(_dict(section).get("form"))
+        profile = (
+            _profile(form, entities, loops) if form.get("kind") == "profile" else {"kind": form.get("kind")}
+        )
+        kind, pv = profile.get("kind") or "unknown", _dict(profile.get("value"))
+        if kind in ("sketch_regions", "sketch_region_picks"):
+            sections.append({"kind": "sketch", "value": pv.get("sketch"), "picks": pv.get("picks")})
+        else:
+            sections.append({"kind": kind, "value": ""})
+    guides, cross = _list(v.get("guides")), _list(v.get("cross"))
+    shape = _dict(v.get("shape"))
+    body, _ = _tagged(_dict(v.get("output")).get("body"))
+    return {
+        "definition": "loft",
+        "sections": sections,
+        "guidance": {"kind": "guides", "path": guides}
+        if guides
+        else {"kind": "cross", "path": cross}
+        if cross
+        else {"kind": "none"},
+        "op": _operation(v.get("output")),
+        "closed": values.flag(shape.get("closed")) is True,
+        "solid": body == "solid",
+    }
+
+
 def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
     """A revolve in IR 10's `construction` form: profile, axis, extent and solid, the operation beside them."""
     span, sv = _tagged(v.get("span"))
@@ -787,14 +841,7 @@ def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
         termination = {"kind": "angle", "angle": angle} if angle is not None else {"kind": end or "unknown"}
         extent = {"kind": "one_sided", "termination": termination}
     resolved = _dict(_dict(v.get("axis")).get("resolved"))
-    boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
-    op = (
-        "new_body"
-        if boolean == "new_body"
-        else _tagged(_dict(bv).get("op"))[0]
-        if boolean == "apply"
-        else None
-    )
+    op = _operation(v.get("output"))
     body, _ = _tagged(_dict(v.get("output")).get("body"))
     profile = _profile(v.get("profile"), entities, loops)
     return {
@@ -806,7 +853,7 @@ def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
             "extent": extent,
             "solid": body == "solid",
         },
-        "op": op or "unknown",
+        "op": op,
     }
 
 
@@ -888,6 +935,8 @@ def _definition(fid: str, f: dict, values: _Values, entities: dict, loops: dict,
         return _pattern(v)
     if kind == "stored":
         return _stored(v)
+    if kind == "loft":
+        return _loft(v, values, entities, loops)
     if kind == "revolve":
         return _revolve(v, values, entities, loops)
     if kind == "combine":
@@ -997,6 +1046,7 @@ def translate(doc: dict) -> dict:
     loops: dict[str, list[list[dict]]] = {}
     topologies: dict[str, dict] = {}
     states = _States(design, geometry)
+    shown = _sketch_visibility(_dict(_dict(doc.get("native")).get("f3d")).get("design_sketch_placements"))
     raw = {
         f["id"]: f
         for f in _list(design.get("features"))
@@ -1046,7 +1096,9 @@ def translate(doc: dict) -> dict:
         ]
         definitions.append({**d, "sketches": sketches})
     sketches = [
-        _sketch(s, loops.get(s.get("id"), [])) for s in _list(design.get("sketches")) if isinstance(s, dict)
+        _sketch(s, loops.get(s.get("id"), []), shown)
+        for s in _list(design.get("sketches"))
+        if isinstance(s, dict)
     ]
     return {
         "model": {

@@ -443,7 +443,9 @@ def _loft(defn: dict) -> Loft:
     path = guidance.get("path")
     return Loft(
         sections=tuple(
-            LoftSection(str(s.get("kind") or "unknown"), str(s.get("value") or ""))
+            LoftSection(
+                str(s.get("kind") or "unknown"), str(s.get("value") or ""), _region_picks(s.get("picks"))
+            )
             for s in (sections if isinstance(sections, list) else [])
             if isinstance(s, dict)
         ),

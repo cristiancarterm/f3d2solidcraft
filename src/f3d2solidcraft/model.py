@@ -294,6 +294,8 @@ class LoftSection:
 
     kind: str
     value: str
+    # The regions the section picks in that sketch, as `Extrude.region_picks` keeps them.
+    region_picks: tuple[RegionPick, ...] = ()
 
 
 @dataclass(frozen=True)

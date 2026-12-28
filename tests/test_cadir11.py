@@ -209,6 +209,54 @@ def test_sketch_frame_and_entities_read_as_before():
     assert by_id[eid("p5")].geometry == {"kind": "point", "position": {"u": 4, "v": 5}}
 
 
+def test_a_sketch_is_hidden_when_its_native_placement_says_so():
+    # CADIR 11 has no visibility of its own on a sketch: the Fusion codec keeps it on the sketch's
+    # placement record, which `native_ref` names. No placement record: shown, as before.
+    doc = document([sketch_feature()])
+    assert parse_cadir(doc).sketches[SKETCH].visible is True
+    doc["design"]["sketches"][0]["native_ref"] = "placement#1"
+    placement = {"id": "placement#1", "visibility": {"visible": False}}
+    doc["native"] = {"f3d": {"design_sketch_placements": [placement]}}
+    assert parse_cadir(doc).sketches[SKETCH].visible is False
+    placement["visibility"]["visible"] = True
+    assert parse_cadir(doc).sketches[SKETCH].visible is True
+
+
+def test_a_loft_reads_each_section_as_the_sketch_region_it_picks():
+    square = [use(local) for local, _, _ in SQUARE]
+    section = {
+        "form": {
+            "kind": "profile",
+            "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [region(square)]},
+        },
+        "condition": {"kind": "free", "value": {}},
+    }
+    loft = {
+        "sections": [section, section],
+        "cross": [],
+        "guides": [],
+        "shape": {"closed": literal(False), "merge_tangent_faces": literal(True)},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+    }
+    parts = parse_cadir(document([sketch_feature(), feature(fid("Loft", 1, 40), "Loft1", "loft", loft)]))
+    read = parts.features[1].loft
+    assert [(s.kind, s.value) for s in read.sections] == [("sketch", SKETCH), ("sketch", SKETCH)]
+    assert [u.entity for u in read.sections[0].region_picks[0].outer] == [eid(x) for x, _, _ in SQUARE]
+    # the picked ring is a loop of the sketch, as an extrude's is
+    assert [[e.entity for e in loop] for loop in parts.sketches[SKETCH].profiles] == [
+        [eid(x) for x, _, _ in SQUARE]
+    ]
+    assert (read.guidance_kind, read.guides, read.op) == ("none", 0, "new_body")
+    assert (read.closed, read.solid, read.ruled, read.linearize) == (False, True, False, False)
+    loft["guides"] = [{"at": {"kind": "input"}}]
+    loft["shape"]["closed"] = literal(True)
+    loft["output"]["body"] = {"kind": "sheet"}
+    read = parse_cadir(document([sketch_feature(), feature(fid("Loft", 1, 40), "Loft1", "loft", loft)]))
+    read = read.features[1].loft
+    assert (read.guidance_kind, read.guides, read.closed, read.solid) == ("guides", 1, True, False)
+
+
 def entity(local):
     return {"kind": "entity", "value": eid(local)}
 
