@@ -13,6 +13,7 @@ from f3d2solidcraft.mappers.components import (
     activate,
     activate_holder,
     activate_owner,
+    apply_placements,
     create_components,
 )
 from f3d2solidcraft.mappers.params import add_parameters
@@ -192,6 +193,11 @@ def _suspect(f: Feature, ctx: Context) -> tuple[str, ...]:
     return () if f.tag in CONSTRUCTION else _standing(ctx)
 
 
+# The Fusion labels of the features that move components: a joint (`Assemble`, as cadmpeg tags it)
+# and a captured position. Components stay where they were modelled until the first of them.
+ASSEMBLY_MOTION = ("Assemble", "Position", "Joint", "AsBuiltJoint")
+
+
 def replay(
     design: Design,
     engine: Engine,
@@ -219,6 +225,8 @@ def replay(
             fallback.update(f.outputs)
             report("fallback", "builds on a body that is already a fallback import")
             continue
+        if f.tag in ASSEMBLY_MOTION:
+            component_warnings += apply_placements(ctx)
         component_warnings += activate_owner(f, ctx)
         mapper, routed = _mapper_for(f)
         if mapper is None:
@@ -259,6 +267,7 @@ def replay(
         condemned = condemned or _suspect(f, ctx)
         fallback.update(condemned)
         report("fallback" if condemned else "failed", detail, routed)
+    component_warnings += apply_placements(ctx)
     sketches = _unnamed_sketches(ctx)
     # A visible body no feature produced natively (e.g. a file with bodies but no timeline) only
     # exists as B-rep: it comes back through the fallback import like any other.

@@ -57,6 +57,7 @@ def test_the_face_is_picked_by_a_point_inside_it_and_extruded_its_outward_way():
         "positive",
     )
     assert "sketch" not in params
+    assert params["face_body"] == "Body1"  # named, so a point on two bodies' boundary is not ambiguous
 
 
 def test_faces_the_reader_could_not_draw_are_refused():

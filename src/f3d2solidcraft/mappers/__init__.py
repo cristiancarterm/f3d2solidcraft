@@ -57,6 +57,9 @@ class Context:
     # mirrored is not here, so the frames of its sketches are left alone too and the component and
     # its geometry stay consistent with each other (spec section 102).
     placements: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
+    # Occurrences made and not yet moved: (occurrence, its engine handle, component name). See
+    # `apply_placements` for why they wait.
+    pending_placements: list = field(default_factory=list)
     # The bodies the feature that last built anything left with no output of the file to name them.
     # `name_outputs` already warns about these: the file declares fewer output ids than the bodies
     # built, so `body_names` has no key for them and nothing downstream can ask for them by id. The

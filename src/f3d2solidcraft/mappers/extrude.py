@@ -433,6 +433,26 @@ def _declared_region(
     return keep, sum(float(profiles[i].get("area_mm2") or 0.0) for i in keep)
 
 
+def unplaced_neighbours(ctx: Context) -> set[str]:
+    """The bodies of other components, while components still sit where they were modelled.
+
+    Until the timeline's first assembly feature moves them (`apply_placements`), two components
+    modelled in the same place overlap there, as Fusion's did: measured on a public design, a lid
+    modelled on its case overlapped it by 70942 mm³ before it was turned. That is no sign of a wrong
+    profile index, so the overlap trigger leaves them out.
+    """
+    from f3d2solidcraft.mappers.components import holder_of
+
+    if not ctx.pending_placements:
+        return set()
+    return {
+        name
+        for body, name in ctx.body_names.items()
+        if (holder := holder_of(ctx, body)) is not None
+        and ctx.component_ids.get(holder) != ctx.active_component
+    }
+
+
 def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float] | None:
     """The body `body` shares most material with and how much, or None when nothing was measured.
 
@@ -1354,7 +1374,7 @@ def _extrude_checked(
     standing = (
         # Names only, so this asks `inspect_design` and not `measure`: on a big assembly the
         # all-bodies measure does not answer at all (spec section 98).
-        [name for name in ctx.engine.body_names() if name not in reference]
+        [name for name in ctx.engine.body_names() if name not in reference | unplaced_neighbours(ctx)]
         if operation == "new" and overlap
         else []
     )
@@ -1415,6 +1435,7 @@ def _from_faces(feature: Feature, ctx: Context) -> list[str]:
         points.append(list(point))
     operation = _OPERATIONS[ex.op]
     targets = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    face_bodies = {ctx.body_names.get(b) for b in ex.face_bodies}
     params = {
         "faces": points,
         **extent,
@@ -1423,6 +1444,9 @@ def _from_faces(feature: Feature, ctx: Context) -> list[str]:
         "name": feature.name,
         "touching": JOIN_TOUCHING,
     }
+    if len(face_bodies) == 1 and None not in face_bodies:
+        # A face point on the boundary of two bodies is refused as ambiguous: name the face's body.
+        params["face_body"] = next(iter(face_bodies))
     if operation != "new":
         if not targets:
             raise no_target(ctx, operation)
