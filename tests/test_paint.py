@@ -97,7 +97,7 @@ def _corrupt_first_binding_not_a_dict(model):
 
 def _corrupt_first_binding_target_without_id(model):
     # Declared modification: the first binding's target loses its id.
-    del model["appearance_bindings"][0]["target"]["id"]
+    del model["appearance_bindings"][0]["target"]["entity"]["value"]
 
 
 def _corrupt_first_binding_null_target(model):

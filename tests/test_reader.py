@@ -245,14 +245,14 @@ def test_selection_count_sums_the_members_of_every_group():
 @pytest.mark.parametrize(
     "native", [None, {}, {"f3d": None}, {"f3d": {"design_extrude_selection_groups": None}}]
 )
-def test_parse_cadir_survives_a_missing_selection_group_index(native):
-    from f3d2solidcraft.reader.cadir import parse_cadir
+def test_parse_records_survives_a_missing_selection_group_index(native):
+    from f3d2solidcraft.reader.cadir import parse_records
 
-    assert parse_cadir({"model": {}, "native": native}).features == []
+    assert parse_records({"model": {}, "native": native}).features == []
 
 
 def test_selection_groups_without_an_id_are_skipped_instead_of_raising():
-    from f3d2solidcraft.reader.cadir import parse_cadir
+    from f3d2solidcraft.reader.cadir import parse_records
 
     data = {
         "model": {
@@ -269,7 +269,7 @@ def test_selection_groups_without_an_id_are_skipped_instead_of_raising():
         },
         "native": {"f3d": {"design_extrude_selection_groups": [{"members": [1]}, "nope"]}},
     }
-    assert parse_cadir(data).features[0].extrude.selection_count == 0
+    assert parse_records(data).features[0].extrude.selection_count == 0
 
 
 def test_parameters_are_read_whichever_record_preamble_the_document_uses(tools, sample_f3d, tmp_path):
@@ -362,11 +362,13 @@ def test_the_user_parameter_records_ezf3d_cannot_read_are_read_here():
 
 
 def test_a_dump_in_an_ir_this_reader_does_not_know_is_refused():
-    """cadmpeg 0.7 writes IR 11, which moved sketches, features and parameters out of `model`.
+    """The reader reads IR 11, which cadmpeg 0.7 writes; IR 10 (cadmpeg 0.6) is a different layout.
 
-    Read as IR 10 it gave a design of 0 sketches and 0 features, and a conversion that rebuilt
+    Read as the other IR either one gives a design with nothing in it, and a conversion that rebuilt
     nothing and only said so in its verification. The IR is named in the dump, so it is checked.
     """
-    with pytest.raises(ValueError, match="IR 11.*cadmpeg 0.6"):
-        parse_cadir({"ir_version": "11", "model": {}, "design": {"sketches": [{"id": "s1"}]}})
-    assert parse_cadir({"ir_version": "10", "model": {}}).features == []
+    with pytest.raises(ValueError, match="IR 10.*cadmpeg 0.7"):
+        parse_cadir({"ir_version": "10", "model": {"features": [{"id": "f1"}]}})
+    with pytest.raises(ValueError, match="IR None"):
+        parse_cadir({"model": {}})
+    assert parse_cadir({"ir_version": "11", "model": {}, "design": {}}).features == []

@@ -11,6 +11,7 @@ from f3d2solidcraft.model import (
     BaseFlange,
     Body,
     BodyOp,
+    BoundaryUse,
     Combine,
     Component,
     EdgeOp,
@@ -25,6 +26,7 @@ from f3d2solidcraft.model import (
     Paint,
     Pattern,
     ProfileEdge,
+    RegionPick,
     Revolve,
     Shell,
     Sketch,
@@ -33,6 +35,7 @@ from f3d2solidcraft.model import (
     SketchEntity,
     TrimmedSegment,
 )
+from f3d2solidcraft.reader.cadir11 import CADIR_VERSION, translate
 from f3d2solidcraft.reader.locale import SKETCH_LABELS
 from f3d2solidcraft.tools import run_tool
 
@@ -454,6 +457,50 @@ def _loft(defn: dict) -> Loft:
     )
 
 
+def _boundary_use(use: dict) -> BoundaryUse | None:
+    entity, ends = use.get("entity"), use.get("ends")
+    if not isinstance(entity, str):
+        return None
+    points = None
+    if isinstance(ends, list) and len(ends) == 2:
+        read = [
+            (_number(p[0]), _number(p[1])) if isinstance(p, list) and len(p) == 2 else (None, None)
+            for p in ends
+        ]
+        if all(u is not None and v is not None for u, v in read):
+            points = ((read[0][0], read[0][1]), (read[1][0], read[1][1]))
+    index, count = use.get("fragment_index"), use.get("fragment_count")
+    return BoundaryUse(
+        entity=entity,
+        reversed=use.get("reversed") if isinstance(use.get("reversed"), bool) else None,
+        fragment_index=index if isinstance(index, int) and not isinstance(index, bool) else None,
+        fragment_count=count if isinstance(count, int) and not isinstance(count, bool) else None,
+        ends=points,  # type: ignore[arg-type]
+    )
+
+
+def _ring(value: object) -> tuple[BoundaryUse, ...]:
+    uses = [_boundary_use(u) for u in value if isinstance(u, dict)] if isinstance(value, list) else []
+    return tuple(u for u in uses if u is not None)
+
+
+def _region_picks(value: object) -> tuple[RegionPick, ...]:
+    """The regions the file picks for a profile, each with its rings as the file lists them."""
+    picks = []
+    for pick in value if isinstance(value, list) else []:
+        if not isinstance(pick, dict) or not isinstance(pick.get("sketch"), str):
+            continue
+        holes = pick.get("holes")
+        picks.append(
+            RegionPick(
+                pick["sketch"],
+                _ring(pick.get("outer")),
+                tuple(_ring(h) for h in holes) if isinstance(holes, list) else (),
+            )
+        )
+    return tuple(picks)
+
+
 def _extrude(
     defn: dict,
     groups: dict[str, dict],
@@ -492,6 +539,7 @@ def _extrude(
         trimmed_regions=len(trimmed),
         trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
         region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+        region_picks=_region_picks(value.get("picks")),
         selection_count=_selection_count(value, groups),
     )
 
@@ -827,19 +875,23 @@ def _foreign(ident: str) -> bool:
     return ident.startswith("f3d:xref/")
 
 
-# The IR of cadmpeg's dump this parser reads: the one cadmpeg 0.6 writes. cadmpeg 0.7 writes IR 11,
-# which moved sketches, features and parameters from `model` to a `design` section, and read as IR 10
-# it gave a design with nothing in it. A dump that names another IR is refused instead.
-CADIR_VERSION = "10"  # a string in the dump: "ir_version": "10"
-
-
 def parse_cadir(data: dict) -> CadirParts:
-    version = data.get("ir_version", CADIR_VERSION)
+    """A cadmpeg dump read into the parts of the design; only the IR cadmpeg 0.7 writes is accepted.
+
+    The dump is first translated into the reader's internal record shape (`cadir11.translate`), and
+    `parse_records` reads that. A dump in another IR is refused rather than read as an empty design.
+    """
+    version = data.get("ir_version")
     if version != CADIR_VERSION:
         raise ValueError(
             f"cadmpeg wrote its dump in IR {version}; this converter reads IR {CADIR_VERSION}, "
-            "which cadmpeg 0.6 writes (0.7 and newer write IR 11)"
+            "which cadmpeg 0.7 writes (0.6 and older write IR 10)"
         )
+    return parse_records(translate(data))
+
+
+def parse_records(data: dict) -> CadirParts:
+    """The parts of a design, from the reader's internal record shape (see `cadir11`)."""
     model = data["model"]
     entities: dict[str, list[SketchEntity]] = {}
     for e in model.get("sketch_entities", []):

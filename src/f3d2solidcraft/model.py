@@ -170,6 +170,36 @@ class Extrude:
     # silently, and the feature would be reported `exact` short a profile. The corpus holds no such
     # list; this is the guard that keeps one from passing (spec section 112).
     region_count: int = 0
+    # The regions the file picks for the profile, each as it states it: its outer ring and its hole
+    # rings of entity uses, whole or fragment (CADIR 11 `sketch_region` picks, its spec section
+    # 6.1). Kept whatever `profile_kind` the reader could translate them to, so a mapper that builds
+    # the profile from the file's own boundaries has them all; empty where the file picks no region.
+    region_picks: tuple[RegionPick, ...] = ()
+
+
+@dataclass(frozen=True)
+class BoundaryUse:
+    """One entity use of a picked region's ring: the whole entity, or one fragment of it.
+
+    A fragment is the `index`-th of the `count` pieces the other non-construction curves of the sketch
+    cut the entity into, running along its parameter, and `ends` are its start and end points in sketch
+    millimetres where the file states them. `reversed` is None where the file allows either sense.
+    """
+
+    entity: str
+    reversed: bool | None = None
+    fragment_index: int | None = None
+    fragment_count: int | None = None
+    ends: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+
+@dataclass(frozen=True)
+class RegionPick:
+    """One region of a sketch an extrude picks: an outer ring and its holes, as the file lists them."""
+
+    sketch: str
+    outer: tuple[BoundaryUse, ...]
+    holes: tuple[tuple[BoundaryUse, ...], ...] = ()
 
 
 @dataclass(frozen=True)

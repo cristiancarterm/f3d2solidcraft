@@ -1,0 +1,593 @@
+"""CADIR 11, the IR cadmpeg 0.7 writes, read into the reader's records. Synthetic records only."""
+
+import math
+
+import pytest
+
+from f3d2solidcraft.reader.cadir import parse_cadir
+from f3d2solidcraft.reader.cadir11 import feature_label, translate
+
+STREAM = "f3d%3AA/Design1/BulkStream.dat"
+SKETCH = f"f3d:model:sketch#{STREAM}@10"
+ROOT = "f3d:model:product-definition#root"
+
+
+def fid(label: str, index: int, item: int) -> str:
+    escaped = label.replace(" ", "%20")
+    return f"f3d:model:feature#52:{STREAM}{len(escaped.encode())}:{escaped}{index}:{item}"
+
+
+def eid(local: str) -> str:
+    return f"f3d:model:sketch-entity#83:{SKETCH.replace('@', '%40')}{local}"
+
+
+def pid(n: int) -> str:
+    return f"f3d:model:parameter#52:{STREAM}{n}"
+
+
+def literal(value):
+    return {"kind": "literal", "value": value}
+
+
+def param(n: int):
+    return {"kind": "parameter", "value": pid(n)}
+
+
+def parameter(n: int, name: str, value: float, owner: str | None = None, length: int = 1) -> dict:
+    record = {
+        "id": pid(n),
+        "scope": ROOT,
+        "name": name,
+        "kind": {"kind": "quantity", "value": {"length": length, "mass": 0, "angle": 0, "time": 0}},
+        "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {"text": f"{value}[mm]"}}},
+        "value": {"kind": "number", "value": value},
+    }
+    if owner:
+        record["owner"] = {"kind": "feature", "value": owner}
+    return record
+
+
+def feature(ident: str, name: str, kind: str, value=None) -> dict:
+    operation = {"kind": kind} if value is None else {"kind": kind, "value": value}
+    return {
+        "id": ident,
+        "name": name,
+        "suppressed": literal(False),
+        "definition": {"operation": operation},
+    }
+
+
+def line(local: str, start, end) -> dict:
+    return {
+        "id": eid(local),
+        "sketch": SKETCH,
+        "definition": {
+            "kind": "free",
+            "value": {
+                "kind": "line",
+                "value": {"start": dict(zip("uv", start)), "end": dict(zip("uv", end))},
+            },
+        },
+        "roles": [],
+        "construction": False,
+    }
+
+
+SKETCH_F = fid("Sketch", 1, 20)
+EXTRUDE_F = fid("Extrude", 1, 30)
+SQUARE = [("c1:0", (0, 0), (10, 0)), ("c2:0", (10, 0), (10, 10)), ("c3:0", (10, 10), (0, 10))]
+SQUARE += [("c4:0", (0, 10), (0, 0))]
+
+
+def use(local: str, **more) -> dict:
+    return {"entity": eid(local), **more}
+
+
+def region(outer, holes=()) -> dict:
+    return {
+        "target": {
+            "kind": "sketch_region",
+            "value": {"sketch": SKETCH, "region": {"outer": outer, "holes": list(holes)}},
+        }
+    }
+
+
+def extrude(picks, span=None, boolean=None, reversed_=False) -> dict:
+    return {
+        "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}},
+        "direction": {"kind": "profile_normal", "reversed": literal(reversed_)},
+        "origin": {"kind": "profile_plane"},
+        "span": span
+        or {"kind": "between", "start": {"kind": "at_origin"}, "end": {"kind": "amount", "value": param(7)}},
+        "output": {"body": {"kind": "solid"}, "boolean": boolean or {"kind": "new_body"}},
+        "native_options": {},
+        "source_settings": {},
+    }
+
+
+def document(features=(), extra_entities=(), constraints=(), parameters=(), evaluations=(), geometry=None):
+    entities = [line(local, a, b) for local, a, b in SQUARE] + list(extra_entities)
+    members = [{"kind": "feature", "value": f["id"]} for f in features]
+    return {
+        "ir_version": "11",
+        "geometry": geometry or {"bodies": [], "regions": [], "shells": [], "faces": []},
+        "model": {"product_definitions": [{"id": ROOT, "bodies": [], "occurrences": []}], "occurrences": []},
+        "design": {
+            "scopes": [{"definition": ROOT, "roots": ["tl"], "current": []}],
+            "containers": [
+                {"kind": "ordered", "value": {"id": "tl", "kind": "timeline", "members": members}}
+            ],
+            "features": list(features),
+            "sketches": [
+                {
+                    "id": SKETCH,
+                    "owner": SKETCH_F,
+                    "plane": {
+                        "kind": "placed",
+                        "resolved": {
+                            "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+                            "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+                            "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
+                            "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                        },
+                    },
+                    "loops": [],
+                }
+            ],
+            "sketch_entities": entities,
+            "sketch_constraints": list(constraints),
+            "parameters": [parameter(7, "d7", 12.5, EXTRUDE_F), *parameters],
+            "evaluations": list(evaluations),
+        },
+    }
+
+
+def sketch_feature() -> dict:
+    return feature(SKETCH_F, "Sketch1", "sketch", SKETCH)
+
+
+def test_a_dump_in_another_ir_is_refused():
+    with pytest.raises(ValueError, match="IR 10"):
+        parse_cadir({"ir_version": "10", "model": {}})
+
+
+def test_the_label_and_the_index_come_from_the_feature_id():
+    assert feature_label(fid("Offset Plane", 1, 99)) == ("Offset Plane", "1")
+    # The length in the id counts bytes, so a label with an accent still splits where it should.
+    assert feature_label(fid("Déport", 3, 99)) == ("Déport", "3")
+    assert feature_label("f3d:model:feature#52:nothing-to-read") is None
+
+
+def test_features_keep_the_timeline_order_the_name_and_the_label():
+    parts = parse_cadir(document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude([]))]))
+    assert [(f.ordinal, f.name, f.tag, f.item) for f in parts.features] == [
+        (0, "Sketch1", "Sketch", 20),
+        (1, "Extrude1", "Extrude", 30),
+    ]
+    assert parts.features[0].sketch == SKETCH and parts.features[0].definition_kind == "sketch"
+
+
+def test_sketch_frame_and_entities_read_as_before():
+    arc = {
+        "id": eid("c9:0"),
+        "sketch": SKETCH,
+        "definition": {
+            "kind": "defined",
+            "value": {
+                "form": {"kind": "derived", "value": {}},
+                "solved": {
+                    "kind": "arc",
+                    "value": {"center": {"u": 1, "v": 2}, "radius": 3, "start": 0, "end": 1},
+                },
+            },
+        },
+        "roles": [],
+        "construction": True,
+    }
+    point = {
+        "id": eid("p5"),
+        "sketch": SKETCH,
+        "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 4, "v": 5}}},
+    }
+    sketch = parse_cadir(document([sketch_feature()], [arc, point])).sketches[SKETCH]
+    assert sketch.frame.origin == (0.0, 0.0, 5.0) and sketch.frame.normal == (0.0, 0.0, 1.0)
+    assert sketch.frame.u_axis == (1.0, 0.0, 0.0)
+    by_id = {e.id: e for e in sketch.entities}
+    assert by_id[eid("c1:0")].geometry == {
+        "kind": "line",
+        "start": {"u": 0, "v": 0},
+        "end": {"u": 10, "v": 0},
+    }
+    assert by_id[eid("c9:0")].geometry == {
+        "kind": "arc",
+        "center": {"u": 1, "v": 2},
+        "radius": 3,
+        "start_angle": 0,
+        "end_angle": 1,
+    }
+    assert by_id[eid("c9:0")].construction is True
+    assert by_id[eid("p5")].geometry == {"kind": "point", "position": {"u": 4, "v": 5}}
+
+
+def entity(local):
+    return {"kind": "entity", "value": eid(local)}
+
+
+def constraint(n: int, relation: dict) -> dict:
+    return {"id": f"f3d:model:sketch-constraint#9:{n}", "sketch": SKETCH, "relation": relation}
+
+
+def test_constraints_and_dimensions_translate_to_the_records_the_mappers_read():
+    constraints = [
+        constraint(1, {"kind": "perpendicular", "value": {"a": entity("c1:0"), "b": entity("c2:0")}}),
+        constraint(2, {"kind": "horizontal", "value": {"a": entity("c1:0")}}),
+        constraint(
+            3, {"kind": "coincident", "value": {"a": entity("p5"), "b": {"kind": "frame", "value": "origin"}}}
+        ),
+        constraint(
+            4,
+            {
+                "kind": "distance",
+                "value": {
+                    "a": entity("c1:0"),
+                    "b": entity("c3:0"),
+                    "along": {"kind": "vertical"},
+                    "value": param(8),
+                },
+            },
+        ),
+        constraint(
+            5,
+            {
+                "kind": "distance",
+                "value": {
+                    "a": entity("c1:0"),
+                    "b": entity("c3:0"),
+                    "along": {"kind": "aligned"},
+                    "value": {"kind": "negated", "value": pid(8)},
+                },
+            },
+        ),
+        constraint(
+            6, {"kind": "radial", "value": {"of": eid("c9:0"), "measure": "diameter", "value": param(8)}}
+        ),
+    ]
+    sketch = parse_cadir(
+        document([sketch_feature()], constraints=constraints, parameters=[parameter(8, "d8", 10.0, SKETCH_F)])
+    ).sketches[SKETCH]
+    assert [(c.kind, c.definition) for c in sketch.constraints] == [
+        ("perpendicular", {"kind": "perpendicular", "first": eid("c1:0"), "second": eid("c2:0")}),
+        ("horizontal", {"kind": "horizontal", "entity": eid("c1:0")}),
+        (
+            "coincident_loci",
+            {
+                "kind": "coincident_loci",
+                "loci": [{"kind": "entity", "entity": eid("p5")}, {"kind": "frame", "frame": "origin"}],
+            },
+        ),
+    ]
+    dims = [(d.kind, d.parameter, d.negated) for d in sketch.typed_dimensions]
+    assert dims == [("vertical_distance", "d8", False), ("distance", "d8", True), ("diameter", "d8", False)]
+    assert sketch.typed_dimensions[0].definition["first"] == {"kind": "entity", "entity": eid("c1:0")}
+    assert sketch.typed_dimensions[1].definition["entities"] == [eid("c1:0"), eid("c3:0")]
+    assert sketch.typed_dimensions[2].definition["entity"] == eid("c9:0")
+
+
+def test_parameters_keep_owner_value_and_kind():
+    parts = parse_cadir(
+        document([sketch_feature()], parameters=[parameter(8, "d8", 0.5, SKETCH_F, length=0)])
+    )
+    p = parts.parameters[pid(8)]
+    assert (p.name, p.owner, p.value, p.kind) == ("d8", SKETCH_F, 0.5, "real")
+    assert parts.parameters[pid(7)].kind == "length"
+    assert parts.owned == {SKETCH: ("d8",)}
+
+
+def test_whole_entity_regions_become_loops_of_the_sketch():
+    square = [use(local, reversed=False) for local, _, _ in SQUARE]
+    parts = parse_cadir(
+        document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude([region(square)]))])
+    )
+    ex = parts.features[1].extrude
+    assert (ex.profile_kind, ex.sketch, ex.regions, ex.region_count) == (
+        "sketch_regions",
+        SKETCH,
+        ((0, ()),),
+        1,
+    )
+    assert [[e.entity for e in loop] for loop in parts.sketches[SKETCH].profiles] == [
+        [eid(x) for x, _, _ in SQUARE]
+    ]
+    assert ex.length_mm == 12.5 and ex.termination == "blind" and ex.extent_kind == "one_sided"
+    assert ex.op == "new_body" and ex.reversed is False
+    assert [u.entity for u in ex.region_picks[0].outer] == [eid(x) for x, _, _ in SQUARE]
+
+
+def test_a_region_cut_by_other_curves_becomes_a_trimmed_boundary_with_parameter_ranges():
+    outer = [
+        use("c1:0", fragment={"index": 1, "count": 2, "ends": [{"u": 2.5, "v": 0}, {"u": 10, "v": 0}]}),
+        use("c2:0"),
+        use("c3:0", reversed=True),
+    ]
+    picks = [region(outer)]
+    parts = parse_cadir(
+        document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks))])
+    )
+    ex = parts.features[1].extrude
+    assert (ex.profile_kind, ex.regions, ex.trimmed_regions, ex.region_count) == ("sketch_regions", (), 1, 1)
+    segments = ex.trimmed_boundaries[0]
+    assert [(s.entity, s.start, s.end, s.reversed) for s in segments] == [
+        (eid("c1:0"), 0.25, 1.0, False),
+        (eid("c2:0"), 0.0, 1.0, False),
+        (eid("c3:0"), 0.0, 1.0, True),
+    ]
+    first = ex.region_picks[0].outer[0]
+    assert (first.fragment_index, first.fragment_count, first.ends) == (1, 2, ((2.5, 0.0), (10.0, 0.0)))
+
+
+def test_a_circle_fragment_reads_as_an_angle_range_that_runs_counterclockwise():
+    circle = {
+        "id": eid("c8:0"),
+        "sketch": SKETCH,
+        "definition": {
+            "kind": "free",
+            "value": {"kind": "circle", "value": {"center": {"u": 0, "v": 0}, "radius": 2}},
+        },
+    }
+    outer = [
+        use("c8:0", fragment={"index": 0, "count": 2, "ends": [{"u": 0, "v": -2}, {"u": 0, "v": 2}]}),
+        use("c4:0"),
+    ]
+    doc = document(
+        [sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude([region(outer)]))], [circle]
+    )
+    first = parse_cadir(doc).features[1].extrude.trimmed_boundaries[0][0]
+    start, end = first.start, first.end
+    assert start == pytest.approx(-math.pi / 2) and end == pytest.approx(math.pi / 2)
+
+
+def test_a_fragmented_region_with_holes_is_kept_as_picks_and_left_unmapped():
+    outer = [use("c1:0", fragment={"index": 0, "count": 2, "ends": [{"u": 0, "v": 0}, {"u": 5, "v": 0}]})]
+    picks = [region(outer, holes=[[use("c2:0")]])]
+    ex = (
+        parse_cadir(document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks))]))
+        .features[1]
+        .extrude
+    )
+    assert ex.profile_kind == "sketch_region_picks" and ex.regions == () and ex.trimmed_regions == 0
+    assert [u.entity for u in ex.region_picks[0].holes[0]] == [eid("c2:0")]
+
+
+def test_a_native_profile_pick_leaves_the_extrude_unmapped():
+    picks = [{"target": {"kind": "native", "value": {}}}]
+    ex = (
+        parse_cadir(document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks))]))
+        .features[1]
+        .extrude
+    )
+    assert ex.profile_kind == "native" and ex.sketch is None
+
+
+def test_extrude_operation_direction_and_span_kinds():
+    cut = {"kind": "apply", "op": {"kind": "cut"}}
+    two = {
+        "kind": "between",
+        "start": {"kind": "amount", "value": param(7)},
+        "end": {"kind": "amount", "value": param(7)},
+    }
+    through = {"kind": "between", "start": {"kind": "at_origin"}, "end": {"kind": "through_all"}}
+    a = extrude([], span=two, boolean=cut, reversed_=True)
+    b = extrude([], span=through)
+    parts = parse_cadir(
+        document(
+            [
+                feature(EXTRUDE_F, "Extrude1", "extrude", a),
+                feature(fid("Extrude", 2, 31), "Extrude2", "extrude", b),
+            ]
+        )
+    )
+    first, second = (f.extrude for f in parts.features)
+    assert (first.op, first.reversed, first.extent_kind) == ("cut", True, "two_sided")
+    assert (second.extent_kind, second.termination, second.length_mm) == ("one_sided", "through_all", None)
+
+
+def edge_seed(n: int, point):
+    return {
+        "target": {"kind": "native", "value": {}},
+        "witness": {"point": dict(zip("xyz", point)), "curves": []},
+        "resolved": [{"kind": "edge", "value": f"f3d:brep:entity#{n}"}],
+    }
+
+
+def test_fillet_edges_come_with_the_points_the_file_gives_for_them():
+    picks = {
+        "kind": "rule",
+        "value": {
+            "terms": [
+                {"rule": {"kind": "explicit"}, "seeds": [edge_seed(4, (1, 2, 3)), edge_seed(5, (4, 5, 6))]}
+            ]
+        },
+    }
+    fillet = {
+        "sets": [
+            {
+                "kind": "edges",
+                "edges": {"at": {"kind": "input"}, "picks": picks},
+                "section": {"size": {"kind": "radius", "value": param(7)}},
+            }
+        ]
+    }
+    op = (
+        parse_cadir(document([feature(fid("Fillet", 1, 40), "Fillet1", "fillet", fillet)]))
+        .features[0]
+        .edge_op
+    )
+    assert (op.kind, op.value, op.edge_count, op.edge_points) == (
+        "fillet",
+        12.5,
+        2,
+        ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0)),
+    )
+
+
+def test_an_edge_the_file_could_not_resolve_keeps_the_count_and_drops_the_points():
+    unresolved = {"target": {"kind": "native", "value": {}}, "resolution": {"kind": "unresolved"}}
+    picks = {
+        "kind": "rule",
+        "value": {"terms": [{"rule": {"kind": "explicit"}, "seeds": [edge_seed(4, (1, 2, 3)), unresolved]}]},
+    }
+    chamfer = {"sets": [{"edges": {"picks": picks}, "size": {"kind": "distance", "value": param(7)}}]}
+    op = (
+        parse_cadir(document([feature(fid("Chamfer", 1, 41), "Chamfer1", "chamfer", chamfer)]))
+        .features[0]
+        .edge_op
+    )
+    assert (op.kind, op.value, op.edge_count, op.edge_points) == ("chamfer", 12.5, 2, ())
+
+
+def test_edges_picked_by_a_rule_over_faces_carry_no_count():
+    seeds = [
+        {
+            "target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "face", "value": "f3d:brep:entity#9"}],
+        }
+    ]
+    picks = {
+        "kind": "rule",
+        "value": {"terms": [{"rule": {"kind": "of", "value": {"kind": "edge"}}, "seeds": seeds}]},
+    }
+    fillet = {
+        "sets": [
+            {
+                "kind": "edges",
+                "edges": {"picks": picks},
+                "section": {"size": {"kind": "radius", "value": literal(2.0)}},
+            }
+        ]
+    }
+    op = (
+        parse_cadir(document([feature(fid("Fillet", 1, 40), "Fillet1", "fillet", fillet)]))
+        .features[0]
+        .edge_op
+    )
+    assert (op.value, op.edge_count, op.edge_points) == (2.0, None, ())
+
+
+def test_a_two_distance_chamfer_is_not_read_as_a_distance_and_an_angle():
+    size = {"kind": "distances", "value": {"first": literal(5.0), "second": literal(10.0)}}
+    chamfer = {"sets": [{"edges": {"picks": {"kind": "named", "value": []}}, "size": size}]}
+    assert (
+        parse_cadir(document([feature(fid("Chamfer", 1, 41), "Chamfer1", "chamfer", chamfer)]))
+        .features[0]
+        .edge_op
+        is None
+    )
+
+
+def test_a_datum_plane_reads_its_resolved_frame():
+    plane = {
+        "element": {
+            "kind": "plane",
+            "value": {
+                "inputs": [],
+                "resolved": {
+                    "origin": {"x": 0, "y": 22, "z": 0},
+                    "normal": {"x": 0, "y": 1, "z": 0},
+                    "x_axis": {"x": 0, "y": 0, "z": 1},
+                },
+            },
+        }
+    }
+    f = parse_cadir(document([feature(fid("Plane", 1, 50), "Plane1", "datum", plane)])).features[0]
+    assert f.definition_kind == "datum_plane"
+    assert (f.frame.origin, f.frame.normal, f.frame.u_axis) == (
+        (0.0, 22.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+
+
+def body(n: int) -> dict:
+    return {"id": f"f3d:brep:entity#{n}", "kind": "solid", "visible": True}
+
+
+def test_outputs_are_the_bodies_a_feature_changes_between_the_states_around_it():
+    """Two extrudes: the first makes body 1, the second makes body 2 and leaves body 1 alone.
+
+    The file stores the state after the first as a delta from the current state (after the second),
+    which is the chain the kernel keeps: it removes body 2 and its face.
+    """
+    geometry = {
+        "bodies": [body(1), body(2)],
+        "regions": [{"id": "r1", "body": "f3d:brep:entity#1"}, {"id": "r2", "body": "f3d:brep:entity#2"}],
+        "shells": [{"id": "s1", "region": "r1"}, {"id": "s2", "region": "r2"}],
+        "faces": [{"id": "f1", "shell": "s1", "surface": "x"}, {"id": "f2", "shell": "s2", "surface": "y"}],
+    }
+    second = fid("Extrude", 2, 31)
+    evaluation = {
+        "id": "ev1",
+        "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}},
+        "content": {
+            "base": {
+                "kind": "current",
+                "value": {"kind": "after", "value": {"kind": "feature", "value": second}},
+            },
+            "delta": {
+                "records": {},
+                "removed": [
+                    {"kind": "body", "value": "f3d:brep:entity#2"},
+                    {"kind": "region", "value": "r2"},
+                    {"kind": "shell", "value": "s2"},
+                    {"kind": "face", "value": "f2"},
+                ],
+            },
+        },
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(second, "Extrude2", "extrude", extrude([])),
+        ],
+        evaluations=[evaluation],
+        geometry=geometry,
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": second}}}
+    ]
+    first, then = parse_cadir(doc).features
+    assert first.outputs == ("f3d:brep:entity#1",)
+    assert then.outputs == ("f3d:brep:entity#2",)
+
+
+def test_bodies_paints_and_components():
+    geometry = {
+        "bodies": [body(1)],
+        "regions": [{"id": "r1", "body": "f3d:brep:entity#1"}],
+        "shells": [{"id": "s1", "region": "r1"}],
+        "faces": [{"id": "f1", "shell": "s1"}],
+    }
+    doc = document([sketch_feature()], geometry=geometry)
+    doc["model"]["product_definitions"][0]["bodies"] = ["f3d:brep:entity#1"]
+    doc["model"]["appearances"] = [{"id": "a1", "base_color": {"r": 0.5, "g": 0.25, "b": 0.125, "a": 1.0}}]
+    doc["model"]["appearance_bindings"] = [
+        {
+            "id": "b1",
+            "target": {"entity": {"kind": "body", "value": "f3d:brep:entity#1"}},
+            "appearance": "a1",
+        },
+        {"id": "b2", "target": {"entity": {"kind": "face", "value": "f1"}}, "appearance": "a1"},
+    ]
+    parts = parse_cadir(doc)
+    assert [(b.id, b.visible) for b in parts.bodies] == [("f3d:brep:entity#1", True)]
+    assert [(p.body, p.face, p.rgba) for p in parts.paints] == [
+        ("f3d:brep:entity#1", None, (0.5, 0.25, 0.125, 1.0)),
+        ("f3d:brep:entity#1", "f1", (0.5, 0.25, 0.125, 1.0)),
+    ]
+    root = parts.components[ROOT]
+    assert (root.name, root.bodies, root.sketches) == (None, ("f3d:brep:entity#1",), (SKETCH,))
+
+
+def test_translate_names_the_internal_shape_it_returns():
+    shape = translate(document([sketch_feature()]))
+    assert set(shape) == {"model", "native"}
+    assert shape["model"]["features"][0]["source_tag"] == "Sketch"
