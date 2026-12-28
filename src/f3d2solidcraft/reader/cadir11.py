@@ -980,7 +980,12 @@ def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
 
 
 def _combine(v: dict) -> dict:
-    targets, tools = _resolved(v.get("target"), "body"), _resolved(v.get("tools"), "body")
+    targets = _resolved(v.get("target"), "body")
+    # Each tool as the body it resolved to, or None where cadmpeg left the pick native.
+    tools = [
+        next((_tagged(r)[1] for r in _list(_dict(p).get("resolved")) if _tagged(r)[0] == "body"), None)
+        for p in _list(_tagged(_dict(v.get("tools")).get("picks"))[1])
+    ]
     target = (
         {"kind": "resolved_set", "value": {"members": [{"body": b} for b in targets]}}
         if targets
@@ -989,7 +994,8 @@ def _combine(v: dict) -> dict:
     return {
         "definition": "combine",
         "op": _tagged(v.get("op"))[0],
-        "operands": {"target": target, "tools": {"value": tools or []}},
+        "operands": {"target": target, "tools": {"value": tools}},
+        "keep_tools": v.get("tools_after") == "kept",
     }
 
 

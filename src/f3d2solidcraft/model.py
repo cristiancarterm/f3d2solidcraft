@@ -387,6 +387,10 @@ class Combine:
     state_bodies: int | None = None
     # The tool bodies where the file resolves them all (CADIR 11 does; IR 10 gave an opaque set).
     tool_bodies: tuple[str, ...] = ()
+    # Whether the tools stay after the combine (CADIR 11 `tools_after: kept`) or are consumed.
+    keep_tools: bool = False
+    # Tools the file lists and does not resolve to a body (a CADIR 11 pick left native).
+    tools_unresolved: int = 0
 
 
 @dataclass(frozen=True)

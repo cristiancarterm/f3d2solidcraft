@@ -807,6 +807,7 @@ def test_a_combine_counts_its_target_and_tools_and_the_bodies_of_its_state():
         "target": picked("body", "f3d:brep:entity#1"),
         "tools": picked("body", "f3d:brep:entity#2"),
         "op": {"kind": "cut"},
+        "tools_after": "kept",
     }
     c = (
         parse_cadir(document([feature(fid("Combine", 1, 70), "Combine1", "combine", combine)]))
@@ -823,6 +824,7 @@ def test_a_combine_counts_its_target_and_tools_and_the_bodies_of_its_state():
     assert c.state_bodies is None  # no stored state before it in this document
     # CADIR 11 resolves the tools too, where IR 10 left them an opaque native set
     assert c.tool_bodies == ("f3d:brep:entity#2",)
+    assert c.keep_tools is True
 
 
 def test_a_shell_reads_its_thickness_and_side_and_names_no_face_points():

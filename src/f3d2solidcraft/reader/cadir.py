@@ -307,6 +307,7 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
         count = 1 if value else 0
     tool_value = tools.get("value")
     tool_count = len(tool_value) if isinstance(tool_value, list) else (1 if tool_value else 0)
+    unresolved = sum(1 for t in tool_value if t is None) if isinstance(tool_value, list) else 0
     if count == 0 or tool_count == 0:
         return None
     kind = target.get("kind")
@@ -320,6 +321,8 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
         tool_bodies=tuple(tool_value)
         if isinstance(tool_value, list) and all(isinstance(t, str) for t in tool_value)
         else (),
+        keep_tools=defn.get("keep_tools") is True,
+        tools_unresolved=unresolved,
     )
 
 
