@@ -182,7 +182,7 @@ def test_the_placement_the_file_states_is_applied_and_read_back(tools, corpus_de
         "the placement left its component's sketches off inside their own component"
     )
     # And those are the file's own numbers: `Sketch2` and `Sketch4` of Collet sit 51 and 73 mm up.
-    assert runs["placed"][3]["Sketch 1"] == [0.0, 0.0, 0.0]
+    assert runs["placed"][3]["Sketch1"] == [0.0, 0.0, 0.0]  # stored name; IR 10 gave `Sketch 1`
     assert sorted(runs["placed"][3].values()) == [
         [0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],

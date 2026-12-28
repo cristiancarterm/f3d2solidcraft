@@ -310,9 +310,8 @@ def test_components_and_occurrences_are_read(corpus_design):
     assert len(by_name["Collet"].bodies) == 1 and len(by_name["Collet"].sketches) == 4
     assert len(by_name["File Handle"].bodies) == 1 and len(by_name["File Handle"].sketches) == 2
     placed = {design.components[o.component].name: o for o in design.occurrences}
-    # CADIR 11 gives the root component no occurrence (IR 10 did); the mappers treat both alike.
-    assert None not in placed
-    assert placed["File Handle"].parent is None  # placed in the design itself
+    assert placed[None].parent is None  # the root of the design
+    assert placed["File Handle"].parent == placed[None].id
     assert placed["Collet"].parent == placed["File Handle"].id
     # Parents come before children: a rebuild can create each component inside one that exists.
     order = [design.components[o.component].name for o in design.occurrences]

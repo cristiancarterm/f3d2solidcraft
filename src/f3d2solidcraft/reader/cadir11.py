@@ -1106,12 +1106,20 @@ def _binding(b: dict) -> dict:
     return {"appearance": b.get("appearance"), "target": {"kind": kind, "id": ident}}
 
 
-def _occurrences(model: dict) -> list[dict]:
-    """Occurrences with the parent IR 10 named: the occurrence of the definition that lists them."""
+def _occurrences(model: dict, root: object) -> list[dict]:
+    """Occurrences with the parent IR 10 named: the occurrence of the definition that lists them.
+
+    CADIR 11 gives the root definition no occurrence; IR 10 gave it one, first, and the mappers walk
+    a component's Fusion path up to it. So where there is a tree, the root gets an identity
+    occurrence of its own, and what the root lists is placed in it.
+    """
     definitions = [d for d in _list(model.get("product_definitions")) if isinstance(d, dict)]
     owner = {o: d.get("id") for d in definitions for o in _list(d.get("occurrences"))}
     position = {o: i for d in definitions for i, o in enumerate(_list(d.get("occurrences")))}
     records = [o for o in _list(model.get("occurrences")) if isinstance(o, dict)]
+    if records and isinstance(root, str):
+        identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+        records = [{"id": f"{root}#occurrence", "prototype": root, "transform": identity}, *records]
     instancing: dict[str, list[str]] = {}
     for o in records:
         instancing.setdefault(o.get("prototype"), []).append(o.get("id"))
@@ -1214,7 +1222,7 @@ def translate(doc: dict) -> dict:
                 if isinstance(c, dict)
             ],
             "product_definitions": definitions,
-            "occurrences": _occurrences(model),
+            "occurrences": _occurrences(model, root),
             "appearances": _list(model.get("appearances")),
             "appearance_bindings": [
                 _binding(b) for b in _list(model.get("appearance_bindings")) if isinstance(b, dict)

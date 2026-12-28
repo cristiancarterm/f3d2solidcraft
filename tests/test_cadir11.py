@@ -677,13 +677,17 @@ def test_components_and_their_occurrences_read_as_a_tree():
     assert (root.name, root.sketches) == (None, (SKETCH,))
     assert (bracket.name, bracket.bodies) == ("Bracket", ("b9",))
     by_id = {o.id: o for o in parts.occurrences}
+    # CADIR 11 gives the root definition no occurrence; IR 10 did, first, and the mappers walk a
+    # component's path up to it. So the root gets one, and what the root lists is placed in it.
+    root_occurrence = parts.occurrences[0]
+    assert (root_occurrence.component, root_occurrence.parent) == (ROOT, None)
     assert (by_id["o1"].component, by_id["o1"].parent, by_id["o1"].transform[0]) == (
         part,
-        None,
+        root_occurrence.id,
         (1.0, 0.0, 0.0, 5.0),
     )
     assert by_id["o2"].parent == "o1"
-    assert [o.id for o in parts.occurrences] == ["o1", "o2"]
+    assert [o.id for o in parts.occurrences] == [root_occurrence.id, "o1", "o2"]
 
 
 def test_translate_names_the_internal_shape_it_returns():
