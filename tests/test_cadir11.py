@@ -416,6 +416,32 @@ def test_a_native_profile_pick_leaves_the_extrude_unmapped():
     assert ex.profile_kind == "native" and ex.sketch is None
 
 
+def _extrude_of(picks):
+    doc = document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks))])
+    return parse_cadir(doc).features[1].extrude
+
+
+def test_a_pick_the_codec_only_places_within_a_sketch_is_the_whole_sketch_as_ir_10_read_it():
+    # cadmpeg 0.6 wrote these picks as the profile kind `sketch`, the whole sketch; 0.7 says only
+    # which sketch the pick lies in. Two sketches, or a pick placed nowhere, stay native.
+    within = {"target": {"kind": "native", "value": {"within": {"kind": "sketch", "value": SKETCH}}}}
+    ex = _extrude_of([within])
+    assert (ex.profile_kind, ex.sketch, ex.profiles) == ("sketch", SKETCH, ())
+    other = {"target": {"kind": "native", "value": {"within": {"kind": "sketch", "value": "other"}}}}
+    assert _extrude_of([within, other]).profile_kind == "native"
+
+
+def test_a_profile_of_faces_is_read_as_historical_faces():
+    face = {
+        "target": {"kind": "native", "value": {}},
+        "resolved": [{"kind": "face", "value": "f3d:brep:entity#9"}],
+    }
+    assert _extrude_of([face]).profile_kind == "historical_faces"
+    # a face pick beside a sketch region is neither
+    square = [use(local) for local, _, _ in SQUARE]
+    assert _extrude_of([face, region(square)]).profile_kind == "native"
+
+
 def test_extrude_operation_direction_and_span_kinds():
     cut = {"kind": "apply", "op": {"kind": "cut"}}
     two = {

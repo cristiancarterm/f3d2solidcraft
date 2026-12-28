@@ -546,6 +546,20 @@ def _segment(use: dict, geometry: dict) -> dict | None:
     }
 
 
+def _opaque_profile(picks: list) -> dict | None:
+    targets = [_tagged(_dict(p).get("target")) for p in picks]
+    if not picks or any(kind != "native" for kind, _ in targets):
+        return None
+    within = [_tagged(_dict(v).get("within")) for _, v in targets]
+    sketches = {s for kind, s in within if kind == "sketch" and isinstance(s, str)}
+    if len(sketches) == 1 and all(kind == "sketch" for kind, _ in within):
+        return {"kind": "sketch", "value": next(iter(sketches))}
+    resolved = [_dict(r) for p in picks for r in _list(_dict(p).get("resolved"))]
+    if all(_list(_dict(p).get("resolved")) for p in picks) and all(r.get("kind") == "face" for r in resolved):
+        return {"kind": "historical_faces", "value": {"faces": [r.get("value") for r in resolved]}}
+    return None
+
+
 def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[list[dict]]]) -> dict:
     """An extrude's `ProfileRef` as the IR 10 profile the parser reads, with the picks kept beside it.
 
@@ -555,10 +569,15 @@ def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[l
     - some fragment and no holes: `sketch_regions` with each region a `trimmed` boundary, the
       parameter ranges read off the fragment ends;
     - otherwise `sketch_region_picks`, a kind no mapper builds yet, with the picks in full.
-    Any other pick (a face, a native name, a whole sketch): `native`, unmapped.
+    Picks the codec could not type are read as IR 10 read them: placed only within one sketch, the
+    profile kind `sketch` (the whole sketch, what cadmpeg 0.6 wrote for them); resolved to B-rep
+    faces, `historical_faces`. Any other mix: `native`, unmapped.
     """
     kind, value = _tagged(_dict(profile).get("picks"))
     picks = _list(value) if kind == "named" else []
+    opaque = _opaque_profile(picks)
+    if opaque is not None:
+        return opaque
     regions = []
     for pick in picks:
         target, region = _tagged(_dict(pick).get("target"))
