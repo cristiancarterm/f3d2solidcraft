@@ -99,14 +99,27 @@ def test_the_reader_reads_the_one_trimmed_boundary_the_corpus_has(design):
     0.009148867715 of its length and the arc is the piece of the circle that cuts it off — the two
     numbers the parameter conventions were read off, below.
     """
-    said = [(s.entity.rsplit("@200", 1)[-1], (s.start, s.end), s.reversed) for s in _one_boundary(design)]
+    # CADIR 11 writes the sketch in the entity id percent-encoded (`%40200c109:0`), and gives the
+    # ranges from the fragment ends: the same numbers as IR 10 to 1e-12, not to the last bit.
+    boundary = _one_boundary(design)
+    said = [(s.entity.rsplit("200", 1)[-1], s.reversed) for s in boundary]
     assert said == [
-        ("c109:0", (0.009148867715291616, 0.9999999999999986), False),
-        ("c110:0", (0.0, 1.0), False),
-        ("c111:0", (0.0, 1.0), False),
-        ("c112:0", (0.0, 1.0), False),
-        ("c102:0", (1.5524975701750943, 1.5890950834146989), True),
+        ("c109:0", False),
+        ("c110:0", False),
+        ("c111:0", False),
+        ("c112:0", False),
+        ("c102:0", True),
     ]
+    ranges = [(s.start, s.end) for s in boundary]
+    wanted = [
+        (0.009148867715291616, 0.9999999999999986),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+        (1.5524975701750943, 1.5890950834146989),
+    ]
+    for got, want in zip(ranges, wanted, strict=True):
+        assert got == pytest.approx(want, abs=1e-12)
 
 
 def test_the_parameters_the_file_gives_are_the_chord_the_circle_cuts(design):
@@ -195,7 +208,7 @@ def test_the_curve_ids_are_what_tells_this_sketch_s_two_rectangles_apart(design,
         eng.new_design()
         _result, ctx = replay(one_sketch, eng, None)
         finished = eng.call("inspect_design", {"measure": False})
-    regions = next(s["profiles"] for s in finished["sketches"] if s["name"] == "Sketch 1")
+    regions = next(s["profiles"] for s in finished["sketches"] if s["name"] == "Sketch1")  # stored name
     areas = sorted(float(p["area_mm2"]) for p in regions)
     wanted = frozenset(c for s in _one_boundary(design) for c in ctx.curve_ids.get(s.entity, ()))
     matched = [i for i, p in enumerate(regions) if frozenset(p["curves"]) == wanted]
