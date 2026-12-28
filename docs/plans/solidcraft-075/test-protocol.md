@@ -11,8 +11,20 @@ the host account.
 
 Record passed / failed / skipped / errors before the change (baseline on 0.75) and after.
 Tests that need the upstream author's private corpus (`~/.f3d2solidcraft/corpus`) skip; that count
-is recorded too. The GUI tests (`tests/app`, PySide6) are not installed in the bench and are
-recorded as not collected.
+is recorded too.
+
+The integration tests need the upstream public test files, the ones CI fetches (`SAMPLE_URL` and
+the designs whose sha256 `ci.yml` checks). Kept outside the repo in a folder laid out as CI lays
+them out (`samples/test weird box.f3d`, `propios/<design>.f3d`), they are mounted read-only:
+
+    F3D2SC_UPSTREAM_CORPUS=<that folder> docker/run.sh
+
+`run.sh` mounts the folder at `/corpus` and sets `F3D2SC_SAMPLE`, `F3D2SC_SAMPLES` and
+`F3D2SC_CORPUS` for the suite. Tests over the upstream author's files that are not public still
+skip, and that count is recorded.
+
+The GUI tests (`tests/app`, PySide6) are not installed in the bench and are recorded as not
+collected.
 
 ## 2. Private designs (manual check, not part of the suite)
 
