@@ -8,6 +8,9 @@
   data, never as text, and runs commands through the tools 0.75 lists (`call_command`, `edit.undo`,
   `file.new`, `file.save`, `doc.open`) instead of the unlisted `execute`, `undo`, `new_design`, `save` and
   `open`. Headless also means a conversion never drives a SolidCraft window that is open.
+- cadmpeg stays on 0.6: 0.7 writes its dump in IR 11, which moved sketches, features and parameters to a new
+  section, and read as before it gave a design with nothing in it. Such a dump is now refused with a message
+  instead.
 
 ## 0.4.2
 

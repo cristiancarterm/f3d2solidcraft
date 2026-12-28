@@ -4,8 +4,12 @@ FROM python:3.13-slim-bookworm
 
 ARG SOLIDCRAFT_VERSION=0.75.0
 ARG SOLIDCRAFT_SHA256=801548e43775e52b1fb2e6aa6a3ce4597ca495ec4f7366acdca17da820e0b28d
-ARG CADMPEG_VERSION=0.7.18
-ARG CADMPEG_SHA256=af57b2b1d11ffc42adacc41e41b9c5de12e0b94943681c0ceb1cc419dbe5f8d8
+# cadmpeg 0.6.11 is the version the converter reads (scripts/fetch_cadmpeg.py, CI). 0.7 writes IR 11,
+# which the reader refuses; that bench is built with
+#   --build-arg CADMPEG_VERSION=0.7.18
+#   --build-arg CADMPEG_SHA256=af57b2b1d11ffc42adacc41e41b9c5de12e0b94943681c0ceb1cc419dbe5f8d8
+ARG CADMPEG_VERSION=0.6.11
+ARG CADMPEG_SHA256=37d647c6df6cadc114c02f5de67d815b1046751c609db64551d29de43efcc724
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \

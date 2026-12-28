@@ -36,8 +36,9 @@ SolidCraft kernel cannot build yet. Those come in as imported bodies, and the re
 - [SolidCraft](https://github.com/tangency-labs/solidcraft/releases) **0.75.0** or newer — the converter drives its
   `solidcraft-cli`. On macOS it is inside the app (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`); on
   Linux it ships in the release tarball, under `bin/`.
-- [cadmpeg](https://github.com/cadmpeg/cadmpeg/releases) **0.6.11** or newer — it reads the Fusion file. Prebuilt
-  binaries are on its releases page, or `cargo install cadmpeg --version 0.6.11 --locked`.
+- [cadmpeg](https://github.com/cadmpeg/cadmpeg/releases) **0.6.11** or a newer 0.6 release — it reads the Fusion
+  file; 0.7 writes a dump format this version does not read yet. Prebuilt binaries are on its releases page, or
+  `cargo install cadmpeg --version 0.6.11 --locked`.
 
 Both are found on your `PATH`, at `~/.local/bin/solidcraft-cli` and `~/.cargo/bin/cadmpeg`, or wherever
 `F3D2SC_SOLIDCRAFT_CLI` and `F3D2SC_CADMPEG` point. If one is missing, the error says where it looked.

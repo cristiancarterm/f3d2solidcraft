@@ -359,3 +359,14 @@ def test_the_user_parameter_records_ezf3d_cannot_read_are_read_here():
     assert by_name["LatchCutoutAngle"].value_mm is None
     # and the formulas, as written
     assert by_name["X_ComputedHingeThickness"].expression == "max(HingeDiameter / 2 + 1.5 mm; HingeThickness)"
+
+
+def test_a_dump_in_an_ir_this_reader_does_not_know_is_refused():
+    """cadmpeg 0.7 writes IR 11, which moved sketches, features and parameters out of `model`.
+
+    Read as IR 10 it gave a design of 0 sketches and 0 features, and a conversion that rebuilt
+    nothing and only said so in its verification. The IR is named in the dump, so it is checked.
+    """
+    with pytest.raises(ValueError, match="IR 11.*cadmpeg 0.6"):
+        parse_cadir({"ir_version": 11, "model": {}, "design": {"sketches": [{"id": "s1"}]}})
+    assert parse_cadir({"ir_version": 10, "model": {}}).features == []

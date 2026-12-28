@@ -827,7 +827,19 @@ def _foreign(ident: str) -> bool:
     return ident.startswith("f3d:xref/")
 
 
+# The IR of cadmpeg's dump this parser reads: the one cadmpeg 0.6 writes. cadmpeg 0.7 writes IR 11,
+# which moved sketches, features and parameters from `model` to a `design` section, and read as IR 10
+# it gave a design with nothing in it. A dump that names another IR is refused instead.
+CADIR_VERSION = 10
+
+
 def parse_cadir(data: dict) -> CadirParts:
+    version = data.get("ir_version", CADIR_VERSION)
+    if version != CADIR_VERSION:
+        raise ValueError(
+            f"cadmpeg wrote its dump in IR {version}; this converter reads IR {CADIR_VERSION}, "
+            "which cadmpeg 0.6 writes (0.7 and newer write IR 11)"
+        )
     model = data["model"]
     entities: dict[str, list[SketchEntity]] = {}
     for e in model.get("sketch_entities", []):

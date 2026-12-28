@@ -7,7 +7,7 @@
 # F3D2SC_OUT, where the outputs go, at /out.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-image=f3d2solidcraft-bench:sc0.75.0
+image="${F3D2SC_IMAGE:-f3d2solidcraft-bench:sc0.75.0}"  # another tag: build it first (Dockerfile ARGs)
 docker image inspect "$image" >/dev/null 2>&1 || docker build -t "$image" "$here/docker"
 mounts=(-v "$here:/repo")
 [ -n "${F3D2SC_FIXTURES:-}" ] && mounts+=(-v "$(cd "$F3D2SC_FIXTURES" && pwd):/fixtures:ro")
