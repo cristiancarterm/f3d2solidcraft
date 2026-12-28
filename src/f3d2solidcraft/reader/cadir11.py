@@ -791,9 +791,15 @@ def _stored(v: dict) -> dict:
 
 
 def _resolved(selection: object, kind: str) -> list[str] | None:
-    """The ids of `kind` a selection's named picks resolved to, or None where one did not resolve to one."""
+    """The ids of `kind` a selection resolved to, or None where a pick did not resolve to one.
+
+    Named picks are the set. A rule selection lists the set it resolved to once its rules have
+    propagated and its exclusions are taken out, which is what is read; one that lists none is None.
+    """
     how, picks = _tagged(_dict(selection).get("picks"))
-    if how != "named":
+    if how == "rule" and isinstance(_dict(picks).get("resolved"), list):
+        picks = _dict(picks)["resolved"]
+    elif how != "named":
         return None
     out = []
     for pick in _list(picks):
@@ -904,16 +910,85 @@ def _thickness(thickness: object, values: _Values) -> tuple[float | None, bool]:
     return None, False
 
 
-def _shell(v: dict, values: _Values) -> dict:
+def _vec(value: object) -> tuple[float, float, float] | None:
+    v = _dict(value)
+    x, y, z = (_number(v.get(k)) for k in "xyz")
+    return (x, y, z) if x is not None and y is not None and z is not None else None
+
+
+def _edge_interior(state: dict, edge_id: object) -> dict | None:
+    """A point inside a B-rep edge: its carrier curve at the middle of the edge's parameter range.
+
+    A line at `origin + t * direction`, a circle at angle t from its reference direction about its
+    axis (CADIR 11 spec section 4.2). Any other curve gives none: its parameter is not read here.
+    """
+    carrier = _dict(_dict(state["edges"].get(edge_id)).get("carrier"))
+    bounds = _list(carrier.get("param_range"))
+    kind, curve = _tagged(
+        _dict(_dict(state["curves"].get(carrier.get("curve"))).get("geometry")).get("value")
+    )
+    if len(bounds) != 2 or any(_number(b) is None for b in bounds):
+        return None
+    t = (bounds[0] + bounds[1]) / 2
+    curve = _dict(curve)
+    if kind == "line":
+        origin, direction = _vec(curve.get("origin")), _vec(curve.get("direction"))
+        if origin is None or direction is None:
+            return None
+        point = [o + t * d for o, d in zip(origin, direction)]
+    elif kind == "circle":
+        center, axis, ref = (
+            _vec(curve.get("center")),
+            _vec(curve.get("axis")),
+            _vec(curve.get("ref_direction")),
+        )
+        radius = _number(curve.get("radius"))
+        if center is None or axis is None or ref is None or radius is None:
+            return None
+        side = (
+            axis[1] * ref[2] - axis[2] * ref[1],
+            axis[2] * ref[0] - axis[0] * ref[2],
+            axis[0] * ref[1] - axis[1] * ref[0],
+        )
+        point = [c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side)]
+    else:
+        return None
+    return dict(zip("xyz", point))
+
+
+def _face_edges(state: dict, face: str) -> list[str]:
+    loops = _dict(_dict(state["faces"].get(face)).get("loops")).get("loops")
+    coedges = [
+        c
+        for loop in _list(loops)
+        for c in _list(_dict(_dict(state["loops"].get(loop)).get("boundary")).get("coedges"))
+    ]
+    return [_dict(state["coedges"].get(c)).get("edge") for c in coedges]
+
+
+def _shell(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
+    """A shell with its removed faces named in its input state, and the edges that bound them there.
+
+    The mapper finds the face by the plane its bounding edges share, which IR 10 gave as
+    `edge_geometry`; CADIR 11 names the face, and its loops in the input state give the edges. A face
+    with an edge whose point cannot be read gets none, as IR 10 gave none without geometry for all.
+    """
     thickness, outward = _thickness(v.get("thickness"), values)
-    # The removed faces are named by a selection with surface witnesses, and not by the edges that
-    # bound them in a history state, which is what the shell mapper reads: no points are given.
     faces = _resolved(v.get("removed"), "face") or []
+    state = f"{fid}#input"
+    entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
+    for face in faces:
+        edges = _face_edges(before, face) if face in before["faces"] else []
+        points = [_edge_interior(before, e) for e in edges]
+        if edges and all(points):
+            for edge, point in zip(edges, points):
+                entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": [face]})
     return {
         "definition": "shell",
         "thickness": thickness,
         "outward": outward,
-        "removed_faces": {"kind": "historical", "value": {"faces": faces}},
+        "removed_faces": {"kind": "historical", "value": {"state": state, "faces": faces}},
     }
 
 
@@ -937,7 +1012,9 @@ def _delete_bodies(v: dict) -> dict:
     return {"definition": "delete_body", "bodies": operand, "mode": retain or ""}
 
 
-def _definition(fid: str, f: dict, values: _Values, entities: dict, loops: dict, topologies: dict) -> dict:
+def _definition(
+    fid: str, f: dict, values: _Values, entities: dict, loops: dict, topologies: dict, before: dict
+) -> dict:
     kind, value = _tagged(_dict(f.get("definition")).get("operation"))
     v = _dict(value)
     if kind == "sketch":
@@ -961,7 +1038,7 @@ def _definition(fid: str, f: dict, values: _Values, entities: dict, loops: dict,
     if kind == "combine":
         return _combine(v)
     if kind == "shell":
-        return _shell(v, values)
+        return _shell(fid, v, values, topologies, before)
     if kind == "offset":
         return _offset(v, values)
     if kind == "delete_bodies":
@@ -1081,7 +1158,7 @@ def translate(doc: dict) -> dict:
             "id": ident,
             "ordinal": ordinal,
             "suppressed": values.flag(f.get("suppressed")) is True,
-            "definition": _definition(ident, f, values, entities, loops, topologies),
+            "definition": _definition(ident, f, values, entities, loops, topologies, before),
         }
         label = feature_label(ident)
         if isinstance(f.get("name"), str):

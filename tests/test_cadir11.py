@@ -763,6 +763,112 @@ def test_a_shell_reads_its_thickness_and_side_and_names_no_face_points():
     assert (s.thickness_mm, s.outward, s.bounding_points) == (2.0, False, ())
 
 
+def _xyz(x, y, z):
+    return {"x": x, "y": y, "z": z}
+
+
+def _face_geometry():
+    """Face f9, a 10 mm square at z = 3 of four line edges, and face f8, bounded by one circle."""
+    corners = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    steps = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+    lines = [
+        {
+            "id": f"c{i}",
+            "geometry": {
+                "kind": "solved",
+                "value": {"kind": "line", "origin": _xyz(*corners[i], 3), "direction": _xyz(*steps[i], 0)},
+            },
+        }
+        for i in range(4)
+    ]
+    circle = {
+        "id": "c9",
+        "geometry": {
+            "kind": "solved",
+            "value": {
+                "kind": "circle",
+                "center": _xyz(0, 0, 7),
+                "axis": _xyz(0, 0, 1),
+                "ref_direction": _xyz(1, 0, 0),
+                "radius": 2.0,
+            },
+        },
+    }
+    edges = [{"id": f"e{i}", "carrier": {"curve": f"c{i}", "param_range": [0.0, 10.0]}} for i in range(4)]
+    edges.append({"id": "e9", "carrier": {"curve": "c9", "param_range": [0.0, 6.283185307179586]}})
+    return {
+        "bodies": [body(1)],
+        "regions": [{"id": "r1", "body": "f3d:brep:entity#1"}],
+        "shells": [{"id": "s1", "region": "r1"}],
+        "faces": [
+            {"id": "f9", "shell": "s1", "surface": "p", "loops": {"kind": "unspecified", "loops": ["l9"]}},
+            {"id": "f8", "shell": "s1", "surface": "q", "loops": {"kind": "unspecified", "loops": ["l8"]}},
+        ],
+        "loops": [
+            {"id": "l9", "face": "f9", "boundary": {"kind": "ring", "coedges": [f"k{i}" for i in range(4)]}},
+            {"id": "l8", "face": "f8", "boundary": {"kind": "ring", "coedges": ["k9"]}},
+        ],
+        "coedges": [{"id": f"k{i}", "owner_loop": "l9", "edge": f"e{i}"} for i in range(4)]
+        + [{"id": "k9", "owner_loop": "l8", "edge": "e9"}],
+        "edges": edges,
+        "curves": [*lines, circle],
+    }
+
+
+def _shell_on(face: str):
+    shell = {"removed": picked("face", face), "thickness": {"kind": "offsets", "inside": literal(2.0)}}
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Shell", 1, 80), "Shell1", "shell", shell),
+        ],
+        geometry=_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    return parse_cadir(doc).features[1].shell
+
+
+def test_a_shell_finds_its_removed_face_bounded_in_the_state_it_takes():
+    # One point inside each edge that bounds the face in the shell's input state: a line's at the
+    # middle of its range, a circle's at the angle halfway round it.
+    assert sorted(_shell_on("f9").bounding_points) == sorted(
+        [(5.0, 0.0, 3.0), (10.0, 5.0, 3.0), (5.0, 10.0, 3.0), (0.0, 5.0, 3.0)]
+    )
+    (point,) = _shell_on("f8").bounding_points
+    assert point == pytest.approx((-2.0, 0.0, 7.0))
+    # a face the input state does not hold gives no points
+    assert _shell_on("f7").bounding_points == ()
+
+
+def test_a_rule_selection_names_the_faces_it_resolved_to_after_propagation():
+    # The seeds of a tangent-connected rule are not the set: the rule's own `resolved` list is.
+    seed = {"target": {"kind": "native", "value": {}}, "resolved": [{"kind": "face", "value": "f7"}]}
+    rule = {
+        "terms": [{"rule": {"kind": "explicit"}, "seeds": [seed], "propagation": {"kind": "connected"}}],
+        "excluded": [],
+        "resolved": [
+            {"target": {"kind": "native", "value": {}}, "resolved": [{"kind": "face", "value": "f9"}]}
+        ],
+    }
+    shell = {
+        "removed": {"at": {"kind": "input"}, "picks": {"kind": "rule", "value": rule}},
+        "thickness": {"kind": "offsets", "inside": literal(2.0)},
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Shell", 1, 80), "Shell1", "shell", shell),
+        ],
+        geometry=_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    assert len(parse_cadir(doc).features[1].shell.bounding_points) == 4
+
+
 def test_offset_faces_and_delete_bodies():
     offset = {
         "sets": [{"faces": picked("face", "f3d:brep:entity#9"), "distance": literal(1.5)}],
