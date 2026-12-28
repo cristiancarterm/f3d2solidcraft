@@ -583,11 +583,130 @@ def test_bodies_paints_and_components():
         ("f3d:brep:entity#1", None, (0.5, 0.25, 0.125, 1.0)),
         ("f3d:brep:entity#1", "f1", (0.5, 0.25, 0.125, 1.0)),
     ]
-    root = parts.components[ROOT]
-    assert (root.name, root.bodies, root.sketches) == (None, ("f3d:brep:entity#1",), (SKETCH,))
+    # Kept in its root component, the design declares no component tree, as IR 10 read it.
+    assert parts.components == {} and parts.occurrences == []
+
+
+def test_components_and_their_occurrences_read_as_a_tree():
+    part = "f3d:model:product-definition#part"
+    doc = document([sketch_feature()])
+    doc["model"]["product_definitions"][0]["occurrences"] = ["o1"]
+    doc["model"]["product_definitions"].append(
+        {"id": part, "source_name": "Bracket", "bodies": ["b9"], "occurrences": ["o2"]}
+    )
+    doc["model"]["occurrences"] = [
+        {"id": "o1", "prototype": part, "transform": [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0]]},
+        {"id": "o2", "prototype": "f3d:model:product-definition#nut"},
+    ]
+    parts = parse_cadir(doc)
+    root, bracket = parts.components[ROOT], parts.components[part]
+    assert (root.name, root.sketches) == (None, (SKETCH,))
+    assert (bracket.name, bracket.bodies) == ("Bracket", ("b9",))
+    by_id = {o.id: o for o in parts.occurrences}
+    assert (by_id["o1"].component, by_id["o1"].parent, by_id["o1"].transform[0]) == (
+        part,
+        None,
+        (1.0, 0.0, 0.0, 5.0),
+    )
+    assert by_id["o2"].parent == "o1"
+    assert [o.id for o in parts.occurrences] == ["o1", "o2"]
 
 
 def test_translate_names_the_internal_shape_it_returns():
     shape = translate(document([sketch_feature()]))
     assert set(shape) == {"model", "native"}
     assert shape["model"]["features"][0]["source_tag"] == "Sketch"
+
+
+def picked(kind: str, *ids: str) -> dict:
+    return {
+        "at": {"kind": "input"},
+        "picks": {
+            "kind": "named",
+            "value": [
+                {"target": {"kind": "native", "value": {}}, "resolved": [{"kind": kind, "value": i}]}
+                for i in ids
+            ],
+        },
+    }
+
+
+def test_a_revolve_reads_its_axis_its_turn_and_its_operation():
+    revolve = {
+        "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [region([use("c1:0")])]}},
+        "axis": {
+            "inputs": [],
+            "resolved": {"origin": {"x": 0, "y": 0, "z": 0}, "direction": {"x": 0, "y": 1, "z": 0}},
+        },
+        "span": {"kind": "between", "start": {"kind": "at_origin"}, "end": {"kind": "through_all"}},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "apply", "op": {"kind": "join"}}},
+    }
+    rev = (
+        parse_cadir(
+            document([sketch_feature(), feature(fid("Revolve", 1, 60), "Revolve1", "revolve", revolve)])
+        )
+        .features[1]
+        .revolve
+    )
+    assert (rev.construction, rev.profile_kind, rev.sketch, rev.op) == (
+        "resolved",
+        "sketch_regions",
+        SKETCH,
+        "join",
+    )
+    # The spec's own reading: a through-all span of a revolve is a full turn (section 6.3).
+    assert (rev.extent_kind, rev.angle_rad, rev.solid) == ("one_sided", 2 * math.pi, True)
+    assert (rev.axis_origin, rev.axis_direction) == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+
+
+def test_a_combine_counts_its_target_and_tools_and_the_bodies_of_its_state():
+    combine = {
+        "target": picked("body", "f3d:brep:entity#1"),
+        "tools": picked("body", "f3d:brep:entity#2"),
+        "op": {"kind": "cut"},
+    }
+    c = (
+        parse_cadir(document([feature(fid("Combine", 1, 70), "Combine1", "combine", combine)]))
+        .features[0]
+        .combine
+    )
+    assert (c.op, c.target_kind, c.target_bodies, c.target_count, c.tool_count) == (
+        "cut",
+        "resolved_set",
+        ("f3d:brep:entity#1",),
+        1,
+        1,
+    )
+    assert c.state_bodies is None  # no stored state before it in this document
+
+
+def test_a_shell_reads_its_thickness_and_side_and_names_no_face_points():
+    shell = {
+        "removed": picked("face", "f3d:brep:entity#9"),
+        "thickness": {"kind": "offsets", "inside": literal(2.0)},
+    }
+    s = parse_cadir(document([feature(fid("Shell", 1, 80), "Shell1", "shell", shell)])).features[0].shell
+    assert (s.thickness_mm, s.outward, s.bounding_points) == (2.0, False, ())
+
+
+def test_offset_faces_and_delete_bodies():
+    offset = {
+        "sets": [{"faces": picked("face", "f3d:brep:entity#9"), "distance": literal(1.5)}],
+        "result": {"kind": "move"},
+    }
+    delete = {"bodies": picked("body", "f3d:brep:entity#1"), "retain": {"kind": "delete_selected"}}
+    a, b = parse_cadir(
+        document(
+            [
+                feature(fid("OffsetFaces", 1, 90), "OffsetFaces1", "offset", offset),
+                feature(fid("Delete", 1, 91), "Delete1", "delete_bodies", delete),
+            ]
+        )
+    ).features
+    assert (a.definition_kind, a.face_motion.kind, a.face_motion.distance_mm) == ("move_face", "offset", 1.5)
+    assert (b.definition_kind, b.body_op.operand_kind, b.body_op.operand_bodies, b.body_op.mode) == (
+        "delete_body",
+        "resolved",
+        1,
+        "delete_selected",
+    )

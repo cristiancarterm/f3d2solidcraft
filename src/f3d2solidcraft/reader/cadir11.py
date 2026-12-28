@@ -761,6 +761,116 @@ def _stored(v: dict) -> dict:
     return {"definition": "native", "kind": f"stored:{origin or 'unknown'}"}
 
 
+def _resolved(selection: object, kind: str) -> list[str] | None:
+    """The ids of `kind` a selection's named picks resolved to, or None where one did not resolve to one."""
+    how, picks = _tagged(_dict(selection).get("picks"))
+    if how != "named":
+        return None
+    out = []
+    for pick in _list(picks):
+        found = [r for r in _list(_dict(pick).get("resolved")) if _tagged(r)[0] == kind]
+        if len(found) != 1 or not isinstance(_tagged(found[0])[1], str):
+            return None
+        out.append(_tagged(found[0])[1])
+    return out
+
+
+def _revolve(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
+    """A revolve in IR 10's `construction` form: profile, axis, extent and solid, the operation beside them."""
+    span, sv = _tagged(v.get("span"))
+    sv = _dict(sv)
+    extent: dict = {"kind": span or "unknown"}
+    if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
+        end, ev = _tagged(sv.get("end"))
+        # A through-all span of a revolve is a full turn (spec section 6.3, Spans and limits).
+        angle = 2 * math.pi if end == "through_all" else values.number(ev) if end == "amount" else None
+        termination = {"kind": "angle", "angle": angle} if angle is not None else {"kind": end or "unknown"}
+        extent = {"kind": "one_sided", "termination": termination}
+    resolved = _dict(_dict(v.get("axis")).get("resolved"))
+    boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
+    op = (
+        "new_body"
+        if boolean == "new_body"
+        else _tagged(_dict(bv).get("op"))[0]
+        if boolean == "apply"
+        else None
+    )
+    body, _ = _tagged(_dict(v.get("output")).get("body"))
+    profile = _profile(v.get("profile"), entities, loops)
+    return {
+        "definition": "revolve",
+        "construction": {
+            "state": "resolved" if resolved else "unresolved",
+            "profile": profile,
+            "axis": {"origin": resolved.get("origin"), "direction": resolved.get("direction")},
+            "extent": extent,
+            "solid": body == "solid",
+        },
+        "op": op or "unknown",
+    }
+
+
+def _combine(v: dict) -> dict:
+    targets, tools = _resolved(v.get("target"), "body"), _resolved(v.get("tools"), "body")
+    target = (
+        {"kind": "resolved_set", "value": {"members": [{"body": b} for b in targets]}}
+        if targets
+        else {"kind": "native", "value": {}}
+    )
+    return {
+        "definition": "combine",
+        "op": _tagged(v.get("op"))[0],
+        "operands": {"target": target, "tools": {"value": tools or []}},
+    }
+
+
+def _thickness(thickness: object, values: _Values) -> tuple[float | None, bool]:
+    """A shell's wall and whether it lies outside the material, where the file states one side only."""
+    kind, tv = _tagged(thickness)
+    tv = _dict(tv)
+    if kind == "one_side":
+        side, _ = _tagged(tv.get("side"))
+        return values.number(tv.get("value")), side == "outside"
+    if kind == "offsets":
+        outside, inside = values.number(tv.get("outside")) or 0.0, values.number(tv.get("inside")) or 0.0
+        if (outside == 0.0) != (inside == 0.0):
+            return (inside or outside), outside != 0.0
+    return None, False
+
+
+def _shell(v: dict, values: _Values) -> dict:
+    thickness, outward = _thickness(v.get("thickness"), values)
+    # The removed faces are named by a selection with surface witnesses, and not by the edges that
+    # bound them in a history state, which is what the shell mapper reads: no points are given.
+    faces = _resolved(v.get("removed"), "face") or []
+    return {
+        "definition": "shell",
+        "thickness": thickness,
+        "outward": outward,
+        "removed_faces": {"kind": "historical", "value": {"faces": faces}},
+    }
+
+
+def _offset(v: dict, values: _Values) -> dict:
+    sets = _list(v.get("sets"))
+    result, _ = _tagged(v.get("result"))
+    if result != "move" or len(sets) != 1:
+        return {"definition": "native", "kind": f"offset:{result or 'unknown'}"}
+    faces = _dict(_dict(sets[0]).get("faces"))
+    return {
+        "definition": "move_face",
+        "motion": {"kind": "offset", "distance": values.number(_dict(sets[0]).get("distance"))},
+        "faces": {"kind": _tagged(faces.get("picks"))[0] or "unknown"},
+    }
+
+
+def _delete_bodies(v: dict) -> dict:
+    bodies = _resolved(v.get("bodies"), "body")
+    retain, _ = _tagged(v.get("retain"))
+    operand = {"kind": "resolved", "value": {"bodies": bodies}} if bodies is not None else {"kind": "native"}
+    return {"definition": "delete_body", "bodies": operand, "mode": retain or ""}
+
+
 def _definition(fid: str, f: dict, values: _Values, entities: dict, loops: dict, topologies: dict) -> dict:
     kind, value = _tagged(_dict(f.get("definition")).get("operation"))
     v = _dict(value)
@@ -778,6 +888,16 @@ def _definition(fid: str, f: dict, values: _Values, entities: dict, loops: dict,
         return _pattern(v)
     if kind == "stored":
         return _stored(v)
+    if kind == "revolve":
+        return _revolve(v, values, entities, loops)
+    if kind == "combine":
+        return _combine(v)
+    if kind == "shell":
+        return _shell(v, values)
+    if kind == "offset":
+        return _offset(v, values)
+    if kind == "delete_bodies":
+        return _delete_bodies(v)
     # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the
     # parser sees an opaque definition and the conversion reports the feature (see the lot report for
     # the kinds and their spec sections).
@@ -913,7 +1033,10 @@ def translate(doc: dict) -> dict:
     owners = {f["id"]: f.get("product_definition") for f in features}
     root = next((_dict(s).get("definition") for s in _list(design.get("scopes"))), None)
     definitions = []
-    for d in _list(model.get("product_definitions")):
+    # CADIR 11 always lists the root definition, where IR 10 listed none for a design kept in its root
+    # component; the component tree is only one where some definition is placed by an occurrence.
+    placed = bool(_list(model.get("occurrences")))
+    for d in _list(model.get("product_definitions")) if placed else []:
         if not isinstance(d, dict):
             continue
         sketches = [
