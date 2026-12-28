@@ -394,7 +394,7 @@ def test_a_circle_fragment_reads_as_an_angle_range_that_runs_counterclockwise():
     assert start == pytest.approx(-math.pi / 2) and end == pytest.approx(math.pi / 2)
 
 
-def test_a_fragmented_region_with_holes_is_kept_as_picks_and_left_unmapped():
+def test_a_fragmented_region_with_holes_is_a_trimmed_boundary_with_its_holes():
     outer = [use("c1:0", fragment={"index": 0, "count": 2, "ends": [{"u": 0, "v": 0}, {"u": 5, "v": 0}]})]
     picks = [region(outer, holes=[[use("c2:0")]])]
     ex = (
@@ -402,7 +402,11 @@ def test_a_fragmented_region_with_holes_is_kept_as_picks_and_left_unmapped():
         .features[1]
         .extrude
     )
-    assert ex.profile_kind == "sketch_region_picks" and ex.regions == () and ex.trimmed_regions == 0
+    # The outer ring is a trimmed boundary, as without holes; each hole ring is one too.
+    assert (ex.profile_kind, ex.regions, ex.trimmed_regions) == ("sketch_regions", (), 1)
+    assert [(s.entity, s.start, s.end) for s in ex.trimmed_boundaries[0]] == [(eid("c1:0"), 0.0, 0.5)]
+    ((hole,),) = ex.trimmed_holes
+    assert [(s.entity, s.start, s.end) for s in hole] == [(eid("c2:0"), 0.0, 1.0)]
     assert [u.entity for u in ex.region_picks[0].holes[0]] == [eid("c2:0")]
 
 

@@ -574,9 +574,8 @@ def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[l
     Every pick a sketch region of one sketch:
     - whole entities only: `sketch_regions` with loop indexes, each ring registered as a loop of the
       sketch (CADIR 11 lists no loops of its own: `Sketch.loops` comes back empty);
-    - some fragment and no holes: `sketch_regions` with each region a `trimmed` boundary, the
-      parameter ranges read off the fragment ends;
-    - otherwise `sketch_region_picks`, a kind no mapper builds yet, with the picks in full.
+    - some fragment: `sketch_regions` with each region a `trimmed` boundary, the parameter ranges
+      read off the fragment ends, and each of its hole rings a boundary of its own.
     Picks the codec could not type are read as IR 10 read them: placed only within one sketch, the
     profile kind `sketch` (the whole sketch, what cadmpeg 0.6 wrote for them); resolved to B-rep
     faces, `historical_faces`. Any other mix: `native`, unmapped.
@@ -623,17 +622,27 @@ def _profile(profile: object, entities: dict[str, dict], loops: dict[str, list[l
             for r in regions
         ]
         return {"kind": "sketch_regions", "value": {"sketch": sketch, "regions": listed, "picks": regions}}
-    if all(not r["holes"] for r in regions):
-        trimmed = []
-        for r in regions:
-            segments = [
-                _segment(u, _dict(entities.get(u["entity"])).get("geometry") or {}) for u in r["outer"]
-            ]
-            # A ring with a use this cannot express is left empty: the parser reads it as a boundary it
-            # could not read, and the mapper refuses it rather than building part of the region.
-            trimmed.append({"region": "trimmed", "outer_boundary": segments if all(segments) else []})
-        return {"kind": "sketch_regions", "value": {"sketch": sketch, "regions": trimmed, "picks": regions}}
-    return {"kind": "sketch_region_picks", "value": {"sketch": sketch, "regions": [], "picks": regions}}
+    trimmed = []
+    for r in regions:
+        outer = _segments(r["outer"], entities)
+        holes = [_segments(h, entities) for h in r["holes"]]
+        # A ring with a use this cannot express empties the region: the parser reads it as a boundary
+        # it could not read, and the mapper refuses it rather than building part of the region.
+        readable = bool(outer) and all(holes)
+        trimmed.append(
+            {
+                "region": "trimmed",
+                "outer_boundary": outer if readable else [],
+                "hole_boundaries": holes if readable else [],
+            }
+        )
+    return {"kind": "sketch_regions", "value": {"sketch": sketch, "regions": trimmed, "picks": regions}}
+
+
+def _segments(ring: list[dict], entities: dict) -> list[dict]:
+    """A ring as trimmed segments, or empty when one of its uses cannot be expressed."""
+    segments = [_segment(u, _dict(entities.get(u["entity"])).get("geometry") or {}) for u in ring]
+    return [s for s in segments if s] if all(segments) else []
 
 
 # --- features -------------------------------------------------------------------------------------
@@ -842,7 +851,7 @@ def _loft(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
             _profile(form, entities, loops) if form.get("kind") == "profile" else {"kind": form.get("kind")}
         )
         kind, pv = profile.get("kind") or "unknown", _dict(profile.get("value"))
-        if kind in ("sketch_regions", "sketch_region_picks"):
+        if kind == "sketch_regions":
             sections.append({"kind": "sketch", "value": pv.get("sketch"), "picks": pv.get("picks")})
         else:
             sections.append({"kind": kind, "value": ""})

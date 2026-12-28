@@ -172,6 +172,9 @@ class Extrude:
     # read — so `len(trimmed_boundaries) == trimmed_regions` always holds and an empty entry says
     # "the file describes a region here that this reader could not parse".
     trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
+    # Per trimmed region, the boundaries of its holes, each as segments (CADIR 11 picks a region with
+    # its holes; IR 10 gave none). Parallel to `trimmed_boundaries`.
+    trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
     # How many regions the file declares in all, of any kind. `regions` is all-or-nothing — one
     # region of a kind it cannot read leaves it empty — so without this count a list holding one
     # loop region and one trimmed region would translate the trimmed one and drop the loop one

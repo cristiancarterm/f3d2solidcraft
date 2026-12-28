@@ -432,7 +432,12 @@ def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float
 
 
 def _trimmed_picks(
-    ctx: Context, sketch, boundaries: tuple, profiles: list[dict], warnings: list[str]
+    ctx: Context,
+    sketch,
+    boundaries: tuple,
+    profiles: list[dict],
+    warnings: list[str],
+    holes: tuple = (),
 ) -> tuple[list[int], list[str]]:
     """Region indexes for the regions the file describes as a trimmed boundary.
 
@@ -450,6 +455,10 @@ def _trimmed_picks(
     Raises `Unsupported` when the entities match no region or more than one, when the boundary
     cannot be turned into a polygon, or when the region found does not cover the area the boundary
     describes. The caller takes that to the measured path, which is where this feature was before.
+
+    `holes` gives, per boundary, the boundaries of the holes the file picks the region with (CADIR
+    11). The region must have exactly those holes, by curve id as well, and the area it covers is
+    the outer boundary's less theirs: a square with a disc picked out is not the square.
     """
     if not boundaries:
         # Unreachable through `map_extrude` as it stands — a `sketch_regions` extrude with no loop
@@ -458,7 +467,8 @@ def _trimmed_picks(
         # all, reported `exact`.
         raise Unsupported("this extrude names no loop of the sketch and no trimmed boundary either")
     picks: list[int] = []
-    for boundary in boundaries:
+    for number, boundary in enumerate(boundaries):
+        rings = holes[number] if number < len(holes) else ()
         if not boundary:
             raise Unsupported(
                 "the file describes a region as a trimmed boundary and this reader could not read "
@@ -469,11 +479,19 @@ def _trimmed_picks(
             raise Unsupported(
                 f"the trimmed boundary's {len(boundary)} segment(s) name no curve this converter drew"
             )
+        wanted_holes = {frozenset(c for s in ring for c in ctx.curve_ids.get(s.entity, ())) for ring in rings}
         try:
-            described = polygon_area(boundary_polygon(sketch, boundary))
+            described = polygon_area(boundary_polygon(sketch, boundary)) - sum(
+                polygon_area(boundary_polygon(sketch, ring)) for ring in rings
+            )
         except UnsupportedGeometry as exc:
             raise Unsupported(str(exc)) from None
-        matches = [i for i, p in enumerate(profiles) if frozenset(p.get("curves") or ()) == wanted]
+        matches = [
+            i
+            for i, p in enumerate(profiles)
+            if frozenset(p.get("curves") or ()) == wanted
+            and {frozenset(h) for h in p.get("holes") or ()} == wanted_holes
+        ]
         if len(matches) != 1:
             raise Unsupported(
                 f"the trimmed boundary's {len(wanted)} curve(s) match {len(matches)} of "
@@ -487,9 +505,10 @@ def _trimmed_picks(
                 f"the trimmed boundary describes {described:.3f} mm2 and the region its curves "
                 f"match covers {area:.3f} mm2"
             )
+        with_holes = f" and {len(rings)} hole(s)" if rings else ""
         warnings.append(
-            f"a trimmed boundary of {len(boundary)} entity segments translated to region {index}, "
-            f"{area:.3f} mm2"
+            f"a trimmed boundary of {len(boundary)} entity segments{with_holes} translated to region "
+            f"{index}, {area:.3f} mm2"
         )
         picks.append(index)
     return picks, warnings
@@ -1385,7 +1404,9 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
                             f"only {ex.trimmed_regions} of them as a trimmed boundary, so "
                             "translating the boundaries would build part of the profile"
                         )
-                    picks, warnings = _trimmed_picks(ctx, sketch, ex.trimmed_boundaries, profiles, warnings)
+                    picks, warnings = _trimmed_picks(
+                        ctx, sketch, ex.trimmed_boundaries, profiles, warnings, ex.trimmed_holes
+                    )
                 else:
                     picks, warnings = _declared_picks(ctx, sketch, loops, targets, profiles, warnings)
             except Unsupported as untranslatable:

@@ -559,6 +559,9 @@ def _extrude(
         regions=_regions(value),
         trimmed_regions=len(trimmed),
         trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
         region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
         region_picks=_region_picks(value.get("picks")),
         selection_count=_selection_count(value, groups),
