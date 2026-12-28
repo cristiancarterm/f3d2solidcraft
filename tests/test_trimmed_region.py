@@ -239,7 +239,7 @@ def test_building_from_the_boundary_rebuilds_two_features_that_were_behind_it(
     And ordinal 22 then shows a wall of its own, `historical_faces`, that was hidden behind the
     cascade: the three behind it stay fallback for a reason that is now its own.
     """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:

@@ -494,7 +494,7 @@ def test_shortfall_refuses_a_multi_body_original(tools, tmp_path):
     bodies, so the unsound reading was reachable. `overlap` still answers: it sums over every
     reference body and needs no pairing.
     """
-    step, _ = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:
@@ -509,7 +509,7 @@ def test_shortfall_refuses_a_multi_body_original(tools, tmp_path):
 @pytest.fixture
 def three_body_reference(tools, tmp_path):
     """A 3-body STEP as a reference (`_three_body_original`), with each body's measured box."""
-    step, _ = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:
@@ -613,7 +613,7 @@ def test_the_reference_reading_is_what_opening_the_step_gives(tools, sample_f3d,
     the same measurement, or the verification would be comparing against something else — asserted
     here on the sample, and measured over all twelve files in spec §62.
     """
-    step, _warnings = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         oracle = Oracle.open(eng, step)

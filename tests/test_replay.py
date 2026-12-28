@@ -19,7 +19,7 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
     defined. It is `exact` now, translated from the entity segments the boundary names, and the
     features behind it come with it (`test_trimmed_region`, spec section 112).
     """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         with Oracle.open(eng, step) as oracle:

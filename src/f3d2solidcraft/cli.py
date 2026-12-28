@@ -60,7 +60,6 @@ def _in_engine(
     tmp: Path,
     tools: Tools,
     strict: bool,
-    step_warnings: list[str],
     unmeasurable: set[str],
     progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple:
@@ -93,7 +92,7 @@ def _in_engine(
             # The reference the oracle already read *is* the original, so the verification
             # takes its view of it from there instead of opening the STEP again at the end.
             original = _reference_reading(oracle)
-        fallback_warnings = step_warnings + oracle_warnings + apply_fallback(ctx, result, step, original)
+        fallback_warnings = oracle_warnings + apply_fallback(ctx, result, step, original)
         # Right after the import, so everything below reads the names the design gives its
         # bodies rather than the STEP export's: the rebuild check and the measurement the
         # verification reports, the component reconciliation and the visibility replay.
@@ -188,7 +187,7 @@ def convert(
             design = read_design(f3d, tools.cadmpeg, tmp)
             # left by read_design; ~25x the .f3d, so it goes as soon as possible
             cadir = tmp / "design.cadir.json"
-            step, step_warnings = original_step(tools.cadmpeg, cadir, tmp / "original.step")
+            step = original_step(tools.cadmpeg, cadir, tmp / "original.step")
             cadir.unlink()
             (tmp / "design.cadir.fidelity.json").unlink(missing_ok=True)  # cadmpeg dump writes it alongside
             # Where the engine saves: in the temp dir, which is a local folder it accepts, and in a
@@ -227,7 +226,6 @@ def convert(
                         tmp,
                         tools,
                         strict,
-                        step_warnings,
                         unmeasurable,
                         progress=progress,
                     )

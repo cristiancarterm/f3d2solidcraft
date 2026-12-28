@@ -17,8 +17,9 @@ from f3d2solidcraft.verify import (
 
 
 def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f3d, tmp_path):
-    step, check_warnings = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
-    assert check_warnings == []
+    # cadmpeg 0.7 writes despite its check unless told `--reject-errors`: a path, no warnings
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    assert step.is_file()
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         result, ctx = replay(design, eng)
@@ -51,7 +52,7 @@ def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f
 
 
 def test_converted_sample_matches_the_original(design, tools, sample_f3d, tmp_path):
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         result, ctx = replay(design, eng)

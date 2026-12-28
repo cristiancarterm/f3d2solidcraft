@@ -80,7 +80,7 @@ def test_the_other_bodies_of_the_state_are_measurably_not_the_tools(corpus_desig
     """
     whole = corpus_design(CAJA)
     design = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal <= 25])
-    step, _ = original_step(tools.cadmpeg, pathlib.Path(whole.source), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, pathlib.Path(whole.source), tmp_path / "original.step")
     feature = next(f for f in design.features if f.ordinal == 25)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()

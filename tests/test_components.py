@@ -69,7 +69,7 @@ def test_imported_bodies_join_the_component_fusion_owns_them_in(tools, corpus_de
     Collet, nested inside File Handle.
     """
     design = dataclasses.replace(corpus_design("mango para lima.f3d"), features=[])
-    step, _warnings = original_step(tools.cadmpeg, Path(design.source), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, Path(design.source), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         result, ctx = replay(design, eng)
@@ -281,7 +281,7 @@ def test_a_placed_component_builds_its_geometry_where_the_original_has_it(tools,
     """
     whole = corpus_design("mango para lima.f3d")
     design = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal in (1, 3)])
-    step, _warnings = original_step(tools.cadmpeg, Path(whole.source), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, Path(whole.source), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
         eng.new_design()
         result, ctx = replay(design, eng)
