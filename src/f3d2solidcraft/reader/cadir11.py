@@ -710,11 +710,15 @@ def _seeds(selection: object) -> tuple[str, list[dict]]:
         terms = _list(_dict(value).get("terms"))
         if len(terms) == 1 and _tagged(_dict(terms[0]).get("rule"))[0] == "explicit":
             return "explicit", _list(_dict(terms[0]).get("seeds"))
+        rule, of = _tagged(_dict(terms[0]).get("rule")) if len(terms) == 1 else (None, None)
+        if rule == "of" and _tagged(of)[0] == "edge" and not _list(_dict(value).get("excluded")):
+            # every edge of the seeds, which are faces: Fusion's pick of a face for a fillet
+            return "edges_of", _list(_dict(terms[0]).get("seeds"))
         return "rule", []
     return kind or "unknown", []
 
 
-def _edges(fid: str, selection: object, topologies: dict[str, dict]) -> dict:
+def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dict) -> dict:
     """An edge set as the IR 10 historical group, with a point inside each edge the file gives one for.
 
     CADIR 11 names each edge of an explicit set with a witness that carries a point on it, beside the
@@ -722,10 +726,13 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict]) -> dict:
     `solid.fillet` takes. An edge the file could not resolve still counts, and has no point.
     """
     how, seeds = _seeds(selection)
+    if how == "edges_of":
+        return _edges_of_faces(fid, seeds, topologies, before)
     if how != "explicit" or not seeds:
         return {"kind": how}
     state = f"{fid}#input"
     entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
     names = []
     for i, seed in enumerate(seeds):
         seed = _dict(seed)
@@ -738,13 +745,38 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict]) -> dict:
     return {"kind": "historical", "value": {"state": state, "edges": names}}
 
 
-def _fillet(fid: str, v: dict, values: _Values, topologies: dict) -> dict:
+def _edges_of_faces(fid: str, seeds: list, topologies: dict[str, dict], before: dict) -> dict:
+    """Every edge that bounds the seed faces in the feature's input state, with a point inside each.
+
+    The rule names faces, and their loops in the input state give the edges, as for a shell's removed
+    face. A face the state does not hold, or an edge whose point cannot be read, leaves the set to
+    the measured path: a partial set would round fewer edges than Fusion did.
+    """
+    held = before.get("faces") or {}
+    faces = [
+        _tagged(r)[1] for seed in seeds for r in _list(_dict(seed).get("resolved")) if _tagged(r)[0] == "face"
+    ]
+    if not faces or len(faces) != len(seeds) or any(f not in held for f in faces):
+        return {"kind": "rule"}
+    edges = list(dict.fromkeys(e for f in faces for e in _face_edges(before, f)))
+    points = [_edge_interior(before, e) for e in edges]
+    if not edges or not all(points):
+        return {"kind": "rule"}
+    state = f"{fid}#input"
+    entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
+    for edge, point in zip(edges, points):
+        entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+    return {"kind": "historical", "value": {"state": state, "edges": edges}}
+
+
+def _fillet(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
     groups = []
     for s in _list(v.get("sets")):
         s = _dict(s)
         size, sizev = _tagged(_dict(s.get("section")).get("size"))
         radius = values.number(sizev) if size == "radius" else None
-        group = {"edges": _edges(fid, s.get("edges"), topologies)}
+        group = {"edges": _edges(fid, s.get("edges"), topologies, before)}
         group["radius"] = (
             {"kind": "constant", "radius": radius} if radius is not None else {"kind": size or "unknown"}
         )
@@ -752,7 +784,7 @@ def _fillet(fid: str, v: dict, values: _Values, topologies: dict) -> dict:
     return {"definition": "fillet", "groups": groups}
 
 
-def _chamfer(fid: str, v: dict, values: _Values, topologies: dict) -> dict:
+def _chamfer(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
     groups = []
     for s in _list(v.get("sets")):
         s = _dict(s)
@@ -780,7 +812,7 @@ def _chamfer(fid: str, v: dict, values: _Values, topologies: dict) -> dict:
             }
         else:
             spec = {"kind": size or "unknown"}
-        groups.append({"edges": _edges(fid, s.get("edges"), topologies), "spec": spec})
+        groups.append({"edges": _edges(fid, s.get("edges"), topologies, before), "spec": spec})
     return {"definition": "chamfer", "groups": groups}
 
 
@@ -1062,9 +1094,9 @@ def _definition(
     if kind == "extrude":
         return _extrude(v, values, entities, loops)
     if kind == "fillet":
-        return _fillet(fid, v, values, topologies)
+        return _fillet(fid, v, values, topologies, before)
     if kind == "chamfer":
-        return _chamfer(fid, v, values, topologies)
+        return _chamfer(fid, v, values, topologies, before)
     if kind == "datum":
         return _datum(v)
     if kind == "pattern":

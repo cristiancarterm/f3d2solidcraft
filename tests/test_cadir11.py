@@ -979,3 +979,34 @@ def test_offset_faces_and_delete_bodies():
         1,
         "delete_selected",
     )
+
+
+def test_a_fillet_on_the_edges_of_a_face_names_every_edge_that_bounds_it_in_its_input_state():
+    seed = {"target": {"kind": "native", "value": {}}, "resolved": [{"kind": "face", "value": "f9"}]}
+    rule = {"terms": [{"rule": {"kind": "of", "value": {"kind": "edge"}}, "seeds": [seed]}], "excluded": []}
+    fillet = {
+        "sets": [
+            {
+                "edges": {"at": {"kind": "input"}, "picks": {"kind": "rule", "value": rule}},
+                "section": {"size": {"kind": "radius", "value": literal(1.0)}},
+            }
+        ]
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Fillet", 1, 90), "Fillet1", "fillet", fillet),
+        ],
+        geometry=_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    op = parse_cadir(doc).features[1].edge_op
+    assert op.edge_count == 4
+    assert sorted(op.edge_points) == sorted(
+        [(5.0, 0.0, 3.0), (10.0, 5.0, 3.0), (5.0, 10.0, 3.0), (0.0, 5.0, 3.0)]
+    )
+    # an edge excluded from the rule leaves the set to the measured path
+    rule["excluded"] = [seed]
+    assert parse_cadir(doc).features[1].edge_op.edge_points == ()
