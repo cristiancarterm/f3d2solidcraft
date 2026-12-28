@@ -31,9 +31,9 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
     assert status["Extrude1"] == "exact"
     assert status["Extrude2"] == "exact"
     assert all(s == "fallback" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
-    # `historical_faces`: its own wall, and one this file only shows once ordinal 1 is built
-    # (spec section 112).
-    assert status["Extrude7"] == "fallback"
+    # `historical_faces`, a wall this file only showed once ordinal 1 was built (spec section 112),
+    # is an extrude from a face of the body since lot 3.
+    assert status["Extrude7"] == "exact"
     assert result.fallback_bodies
     assert result.parameter_warnings == []
 

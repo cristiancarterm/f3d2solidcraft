@@ -186,9 +186,9 @@ def test_a_revolve_whose_sketch_was_not_rebuilt_is_refused_for_that(corpus_ctx):
     """
     with corpus_ctx(MANGO) as ctx:
         revolve = _revolves(ctx.design)[9]
-        # Under CADIR 11 it names the region it turns, a profile kind the revolve mapper does not take
-        # yet, and that refusal comes first.
-        with pytest.raises(Unsupported, match="revolve profile kind sketch_regions"):
+        # Under CADIR 11 it names the region it turns, which the mapper takes since lot 3, so the
+        # refusal is the sketch again.
+        with pytest.raises(Unsupported, match="its sketch was not rebuilt"):
             MAPPERS["Revolve"](revolve, ctx)
 
 

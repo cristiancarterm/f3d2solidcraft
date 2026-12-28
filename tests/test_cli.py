@@ -350,22 +350,16 @@ def test_regressions_flag_exact_sliding_into_inferred():
     assert _regressions("x.f3d", was, now) == ["x.f3d: exact 8 -> 5 with inferred 0 -> 3"]
 
 
-def test_the_containment_survey_compares_every_reference_body(tools, tmp_path):
-    """`standing_for` surveys every reference body before refusing, and the message proves it.
+def test_caja_converts_to_the_same_thing_with_no_feature_left_to_the_survey(tools, tmp_path):
+    """What became of the survey's real case once lot 3 rebuilt what stood before it.
 
-    "Contains 0 of the 3 reference bodies" is a sentence only a completed survey can say: it is the
-    count of what every comparison showed, not of the first one. A survey that stopped early — on a
-    pairing whose comparison contradicts itself, say — would have one comparison to report, and if
-    one of the ones it never reached were the contained body, a sound answer would have become a
-    refusal.
-
-    This used to be asserted on `Extrude 1` at ordinal 36, whose pairing with `Bottom` really is
-    unreadable (5.032 mm³ of shared volume from one side and -1476.043 from the other, spec section
-    95). That feature no longer reaches the survey at all: since section 107 the features before it
-    are rebuilt and measured, and they spend the oracle's budget, so it now refuses for the budget
-    instead — the `F3D2SC_TRACE` lesson of section 97, that a result which needs measurement depends
-    on what was measured before it. The `Fillet` at ordinal 50 is what reaches the survey now, and
-    the invariant asserted here is the survey's completeness, which is what that test was for.
+    `standing_for` surveys every reference body before refusing ("contains 0 of the 3 reference
+    bodies" is a sentence only a completed survey can say). That was asserted here on the `Fillet`
+    at ordinal 50, and before it on `Extrude 1` at ordinal 36 (spec sections 95, 97, 107). Since lot
+    3 that fillet no longer reaches the survey: it builds on the body `Latch Socket Cut` (ordinal 37)
+    sends to the fallback, whose second tool cadmpeg 0.7.18 leaves unresolved. The survey's
+    completeness is pinned on synthetic bodies in `test_oracle` (`contains 0 of the 3`, `contains 3
+    of the 3`); what is pinned here is that the file still converts to the same thing.
     """
     f3d = _corpus_file("Caja parametrica v2.f3d")
     rep = tmp_path / "caja.report.json"
@@ -373,23 +367,7 @@ def test_the_containment_survey_compares_every_reference_body(tools, tmp_path):
     assert code == 0
     report = json.loads(rep.read_text())
     detail = next(f["detail"] for f in report["features"] if f["ordinal"] == 50)
-    assert "contains 0 of the 3 reference bodies" in detail, detail
-    # And what the declaration contributed, so a refusal never reads as the file saying nothing.
-    assert "the file declares Latch" in detail, detail
-    # And the file still converts to the same thing: this is about which refusal, not about geometry.
+    assert detail == "builds on a body that is already a fallback import"
     assert report["verification"]["ok"] is True
-    # 15 exact until the `Top` component's geometry was placed where the file has it: two of its
-    # extrudes were refused for overlapping a body already built, by 198000.000 mm³ and
-    # 141.362 mm³, and that overlap was an artefact of the whole component sitting at the origin
-    # on top of everything else (spec section 102).
-    #
-    # Then 17 until the edges a fillet used were read from the file instead of searched for. Both
-    # fillets here declare no output body of their own, so nothing mapped their body to a Fusion id
-    # and both were refused for "its body was not rebuilt natively" — with the body standing in the
-    # engine. With the orphan body found and the file's points carried into the `Top`'s placement,
-    # the two are `exact` and one chamfer behind them reaches the search and comes back `inferred`
-    # (spec section 107).
-    #
-    # Then 21 exact, 0 inferred and 14 failed on cadmpeg 0.6.11, which resolves both of this file's
-    # revolves and both of its chamfers' edge sets (spec section 136).
-    assert report["counts"] == {"exact": 21, "inferred": 0, "fallback": 2, "failed": 14, "skipped": 0}
+    # Lot 3: 35 exact, 1 inferred, 13 fallback, every root under data cadmpeg 0.7.18 leaves out.
+    assert report["counts"] == {"exact": 35, "inferred": 1, "fallback": 13, "failed": 0, "skipped": 0}

@@ -61,7 +61,8 @@ def test_a_design_opens_showing_what_fusion_shows(tools, tmp_path):
     assert hidden == set()
     # and all twelve sketches, every one of which Fusion hides: a design that opens with its
     # sketches drawn over the geometry is the same defect by another name
-    assert _sketches(tools, out) == (12, 0)
+    # (13 since lot 3: the engine's own hidden sketch of the one extrude from a face)
+    assert _sketches(tools, out) == (13, 0)
     assert json.loads(report.read_text())["verification"]["ok"] is True
 
 
@@ -93,6 +94,7 @@ def test_bodies_that_cannot_be_told_apart_stay_visible_and_say_so(sample_f3d, to
     assert shown == {"cadmpeg_model"}, shown
     # its sketches are told apart with no pairing at all — the replay built them — so the six of
     # eight this file hides are hidden even where its bodies cannot be
-    assert _sketches(tools, out) == (8, 2)
+    # (12 hidden since lot 3: the engine's own sketch of each of the four extrudes from a face)
+    assert _sketches(tools, out) == (12, 2)
     warnings = json.loads(report.read_text())["warnings"]
     assert "2 of the 2 body(ies) Fusion hides could not be told apart in the design" in " ".join(warnings)

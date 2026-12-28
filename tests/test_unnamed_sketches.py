@@ -41,4 +41,6 @@ def test_a_file_whose_every_sketch_has_a_feature_gains_nothing(sample_f3d, tools
     report = tmp_path / "box.report.json"
     assert main(["convert", str(sample_f3d), "-o", str(out), "--report", str(report)]) == 0
     assert json.loads(report.read_text())["sketches"] == []
-    assert sorted(str(s["name"]) for s in _sketches(tools, out)) == sorted(f"Sketch{n}" for n in range(1, 9))
+    names = sorted(str(s["name"]) for s in _sketches(tools, out))
+    # Plus, since lot 3, the engine's own sketch of each of the four extrudes from a face.
+    assert names == sorted(f"Sketch{n}" for n in range(1, 13))

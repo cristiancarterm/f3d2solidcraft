@@ -33,7 +33,10 @@ def test_the_sketches_carry_the_names_the_file_gives(sample_f3d, tools, tmp_path
     """
     out = tmp_path / "box.solidcraft"
     assert main(["convert", str(sample_f3d), "-o", str(out)]) == 0
-    assert sorted(_sketch_names(tools, out)) == sorted(f"Sketch{n}" for n in range(1, 9))
+    names = _sketch_names(tools, out)
+    # The file's eight, and since lot 3 one more per extrude from a face (four of them): the engine
+    # draws that profile on a sketch of its own and numbers it after the file's.
+    assert sorted(names) == sorted(f"Sketch{n}" for n in range(1, 13))
 
 
 def test_a_repeated_name_is_numbered_rather_than_shared(tools, tmp_path):
@@ -50,7 +53,8 @@ def test_a_repeated_name_is_numbered_rather_than_shared(tools, tmp_path):
     out = tmp_path / "caja.solidcraft"
     assert main(["convert", str(source), "-o", str(out)]) == 0
     names = _sketch_names(tools, out)
-    assert len(names) == len(set(names)) == 12
+    # 12 of the file and, since lot 3, the engine's own sketch of its one extrude from a face.
+    assert len(names) == len(set(names)) == 13
     repeated = {"Base Profile", "Base Profile (2)", "Latch Frame Profile", "Latch Frame Profile (2)"}
     assert repeated <= set(names)
 

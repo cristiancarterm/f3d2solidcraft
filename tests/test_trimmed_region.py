@@ -236,8 +236,8 @@ def test_building_from_the_boundary_rebuilds_two_features_that_were_behind_it(
     ordinal 1 makes. What blocks a feature is the body it builds on, not everything the file lists
     as its dependency (spec section 112).
 
-    And ordinal 22 then shows a wall of its own, `historical_faces`, that was hidden behind the
-    cascade: the three behind it stay fallback for a reason that is now its own.
+    And ordinal 22 then showed a wall of its own, `historical_faces`, that was hidden behind the
+    cascade; since lot 3 it is an extrude from a face of the body, and the three behind it build.
     """
     step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
@@ -249,5 +249,4 @@ def test_building_from_the_boundary_rebuilds_two_features_that_were_behind_it(
     assert "a trimmed boundary of 5 entity segments translated to region 2" in " ".join(
         by_ordinal[1].warnings
     )
-    assert "historical_faces" in by_ordinal[22].detail
-    assert [by_ordinal[o].status for o in (23, 24, 25)] == ["fallback"] * 3
+    assert [by_ordinal[o].status for o in (22, 23, 24, 25)] == ["exact"] * 4
