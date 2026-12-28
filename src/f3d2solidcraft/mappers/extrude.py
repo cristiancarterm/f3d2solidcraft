@@ -358,7 +358,7 @@ def _trial(
             ctx.oracle.charge()
 
 
-def _engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
+def engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
     """Every region SolidCraft finds in this sketch, in its own order, as the engine reports them.
 
     Each one carries its area, the curve ids of its outer boundary and one curve-id list per hole,
@@ -373,7 +373,7 @@ def _engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
 
 def _engine_regions(ctx: Context, sketch_name: str) -> list[float]:
     """The area of every region SolidCraft finds in this sketch, in its own order."""
-    return [float(p.get("area_mm2") or 0.0) for p in _engine_profiles(ctx, sketch_name)]
+    return [float(p.get("area_mm2") or 0.0) for p in engine_profiles(ctx, sketch_name)]
 
 
 def _loop_curves(ctx: Context, sketch, index: int) -> frozenset[str]:
@@ -542,6 +542,32 @@ def _trimmed_picks(
         )
         picks.append(index)
     return picks, warnings
+
+
+def declared_regions(
+    ctx: Context, feature_kind: str, held, sketch, profiles: list[dict], warnings: list[str]
+) -> tuple[list[int], list[str]]:
+    """Engine region indexes for the regions a `sketch_regions` profile declares, by curve id.
+
+    `held` is the feature record (an `Extrude` or a `Revolve`) carrying the regions as loops or as
+    trimmed boundaries with their holes. Raises `Unsupported` when they cannot be translated.
+    """
+    try:
+        loops = [profile_polygon(sketch, i) for i in range(len(sketch.profiles))]
+    except UnsupportedGeometry as exc:
+        raise Unsupported(str(exc)) from None
+    targets = held.regions
+    if any(outer >= len(loops) or any(h >= len(loops) for h in holes) for outer, holes in targets):
+        raise Unsupported("the chosen profiles are not in the sketch")
+    if targets:
+        return _declared_picks(ctx, sketch, loops, targets, profiles, warnings)
+    if held.trimmed_regions != held.region_count:
+        raise Unsupported(
+            f"the file declares {held.region_count} region(s) for this {feature_kind} and "
+            f"only {held.trimmed_regions} of them as a trimmed boundary, so "
+            "translating the boundaries would build part of the profile"
+        )
+    return _trimmed_picks(ctx, sketch, held.trimmed_boundaries, profiles, warnings, held.trimmed_holes)
 
 
 def _declared_picks(
@@ -1382,7 +1408,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # would also swallow the reference. The trials need the same targets as the real extrude.
     targets_named = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
     inferred = False
-    if ex.profile_kind == "sketch" and len(_engine_profiles(ctx, sketch_name)) <= 1:
+    if ex.profile_kind == "sketch" and len(engine_profiles(ctx, sketch_name)) <= 1:
         # cadmpeg types some extrudes with the sketch itself as the profile: no index, no loop list.
         # Where the sketch holds a single region that is unambiguous — `solid.extrude` takes it as
         # `profiles: "all"`, there is nothing to resolve, and it is `exact`. It is also why this
@@ -1401,7 +1427,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         if ctx.oracle is None:
             raise Unsupported(
                 f"the file gives the whole sketch as this extrude's profile, and the sketch holds "
-                f"{len(_engine_profiles(ctx, sketch_name))} regions, so which of them Fusion used "
+                f"{len(engine_profiles(ctx, sketch_name))} regions, so which of them Fusion used "
                 "is not in the file and there is no original to measure them against"
             )
         picks, total, inferred_warnings = _measured(ctx, feature, sketch_name, extent, targets_named)
@@ -1429,23 +1455,12 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         targets = [(i, ()) for i in ex.profiles] if ex.profile_kind == "sketch_profiles" else ex.regions
         if any(outer >= len(loops) or any(h >= len(loops) for h in holes) for outer, holes in targets):
             raise Unsupported("the chosen profiles are not in the sketch")
-        profiles = _engine_profiles(ctx, sketch_name)
+        profiles = engine_profiles(ctx, sketch_name)
         if ex.profile_kind == "sketch_regions":
             # The file declares these profiles — as loops, or as a trimmed boundary of entity
             # segments — so they are translated rather than guessed, by curve id either way.
             try:
-                if not targets:
-                    if ex.trimmed_regions != ex.region_count:
-                        raise Unsupported(
-                            f"the file declares {ex.region_count} region(s) for this extrude and "
-                            f"only {ex.trimmed_regions} of them as a trimmed boundary, so "
-                            "translating the boundaries would build part of the profile"
-                        )
-                    picks, warnings = _trimmed_picks(
-                        ctx, sketch, ex.trimmed_boundaries, profiles, warnings, ex.trimmed_holes
-                    )
-                else:
-                    picks, warnings = _declared_picks(ctx, sketch, loops, targets, profiles, warnings)
+                picks, warnings = declared_regions(ctx, "extrude", ex, sketch, profiles, warnings)
             except Unsupported as untranslatable:
                 # The declared loops do not come back together from the engine's regions. That is
                 # the same mismatch the index path hits — the engine decomposes the sketch

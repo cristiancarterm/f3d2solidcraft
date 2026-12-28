@@ -419,6 +419,12 @@ class Revolve:
     axis_direction: Vec3 | None
     # Fusion revolves surfaces too. `False` means a surface revolve, which `solid.revolve` is not.
     solid: bool = True
+    # A `sketch_regions` profile, read as an extrude's is (see `Extrude` for each field).
+    regions: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    trimmed_regions: int = 0
+    trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
+    trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
+    region_count: int = 0
 
 
 @dataclass(frozen=True)

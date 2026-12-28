@@ -859,7 +859,7 @@ def _name(feature: Feature, ctx: Context) -> str:
     file's own names were simply lost.
 
     Unique because the engine does not insist: asked for `Sketch 1` twice it answers `Sketch 1`
-    twice, and `_engine_profiles` finds a sketch **by name**, so a repeat would have a later feature
+    twice, and `engine_profiles` finds a sketch **by name**, so a repeat would have a later feature
     read the wrong sketch's regions. Fusion does repeat them — `Caja parametrica v2` has `Sketch 1`
     and `Sketch 3` twice over, one per configuration — so the second gets ` (2)`, which is how
     cadmpeg numbers a repeated body name too.

@@ -633,6 +633,7 @@ def _revolve(defn: dict) -> Revolve:
         value = {"sketch": profile["value"]}
     axis = _dict(construction.get("axis"))
     extent = _dict(construction.get("extent"))
+    trimmed = _trimmed_regions(value)
     termination = _dict(extent.get("termination"))
     return Revolve(
         construction=construction.get("state", "unknown"),
@@ -645,6 +646,13 @@ def _revolve(defn: dict) -> Revolve:
         axis_origin=_vec_of(axis.get("origin")),
         axis_direction=_vec_of(axis.get("direction")),
         solid=bool(construction.get("solid")),
+        regions=_regions(value),
+        trimmed_regions=len(trimmed),
+        trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
+        region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
     )
 
 

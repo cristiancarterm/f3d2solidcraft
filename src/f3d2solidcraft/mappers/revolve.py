@@ -1,4 +1,4 @@
-"""Revolve: a whole sketch turned a full circle about a world axis."""
+"""Revolve: a whole sketch or the regions it declares, turned about an axis of its sketch."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 
 from f3d2solidcraft.geometry import _cross
 from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.extrude import declared_regions, engine_profiles
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
 from f3d2solidcraft.mappers.params import follows
 from f3d2solidcraft.model import Feature, Frame, Vec3
@@ -81,7 +82,7 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
         )
     if not rev.solid:
         raise Unsupported("this revolve makes a surface, not a solid")
-    if rev.profile_kind != "sketch":
+    if rev.profile_kind not in ("sketch", "sketch_regions"):
         raise Unsupported(f"revolve profile kind {rev.profile_kind}")
     if rev.sketch is None:
         raise Unsupported("the file names no sketch for this revolve's profile")
@@ -115,12 +116,19 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     targets = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
     if operation != "new" and not targets:
         raise no_target(ctx, operation)
+    warnings: list[str] = []
+    # The whole sketch, which is what the `sketch` profile kind says and what the engine takes as
+    # `profiles: "all"`: no index to resolve and nothing to infer. Declared regions are translated by
+    # curve id, as an extrude's are, and refused when they cannot be. `exact` either way.
+    profiles: object = "all"
+    if rev.profile_kind == "sketch_regions":
+        sketch = ctx.design.sketches[rev.sketch]
+        profiles, warnings = declared_regions(
+            ctx, "revolve", rev, sketch, engine_profiles(ctx, sketch_name), warnings
+        )
     params = {
         "sketch": sketch_name,
-        # The whole sketch, which is what the `sketch` profile kind says and what the engine takes
-        # as `profiles: "all"`. There is no index to resolve and so nothing to infer: the question
-        # every other profile kind spends measurements on does not arise here. `exact`.
-        "profiles": "all",
+        "profiles": profiles,
         "axis": axis,
         "angle": follows(ctx, feature, "AlongAngle", math.degrees(rev.angle_rad) * sign, "deg")
         or f"{math.degrees(rev.angle_rad) * sign:.10g} deg",
@@ -130,7 +138,6 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     }
     if operation != "new":
         params["targets"] = targets
-    warnings: list[str] = []
     out = ctx.engine.execute("solid.revolve", params)
     name_outputs(feature, ctx, out, warnings)
     return warnings

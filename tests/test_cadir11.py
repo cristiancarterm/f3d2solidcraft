@@ -771,7 +771,10 @@ def picked(kind: str, *ids: str) -> dict:
 
 def test_a_revolve_reads_its_axis_its_turn_and_its_operation():
     revolve = {
-        "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [region([use("c1:0")])]}},
+        "profile": {
+            "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [region([use(c) for c, _, _ in SQUARE])]},
+        },
         "axis": {
             "inputs": [],
             "resolved": {"origin": {"x": 0, "y": 0, "z": 0}, "direction": {"x": 0, "y": 1, "z": 0}},
@@ -795,6 +798,8 @@ def test_a_revolve_reads_its_axis_its_turn_and_its_operation():
     # The spec's own reading: a through-all span of a revolve is a full turn (section 6.3).
     assert (rev.extent_kind, rev.angle_rad, rev.solid) == ("one_sided", 2 * math.pi, True)
     assert (rev.axis_origin, rev.axis_direction) == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    # its region, read the way an extrude's is: the ring registered as a loop of the sketch
+    assert (rev.regions, rev.trimmed_regions, rev.region_count) == (((0, ()),), 0, 1)
 
 
 def test_a_combine_counts_its_target_and_tools_and_the_bodies_of_its_state():

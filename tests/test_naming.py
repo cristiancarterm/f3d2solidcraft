@@ -40,7 +40,7 @@ def test_a_repeated_name_is_numbered_rather_than_shared(tools, tmp_path):
     """`Caja parametrica v2` names two sketches `Base Profile` and two `Latch Frame Profile`, one per
     component, and the engine would take the repeat without complaint.
 
-    It must not: `_engine_profiles` finds a sketch **by name**, so two sketches under one name would
+    It must not: `engine_profiles` finds a sketch **by name**, so two sketches under one name would
     have a later feature read the wrong one's regions. The repeats are numbered the way cadmpeg
     numbers a repeated body name, and every sketch in the design ends up with its own name.
     """
