@@ -396,6 +396,9 @@ def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotio
         faces_kind=str(operand.get("kind") or "unknown"),
         state_faces=faces or 0,
         state_bodies=bodies or 0,
+        faces=tuple(moved)
+        if isinstance(moved := operand.get("faces"), list) and all(isinstance(f, str) for f in moved)
+        else (),
     )
 
 

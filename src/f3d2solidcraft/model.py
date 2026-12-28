@@ -223,6 +223,8 @@ class FaceMotion:
     faces_kind: str  # native | historical: how the file names the faces it moved
     state_faces: int  # faces the input state lists (the bodies' own, not the ones that moved)
     state_bodies: int
+    # The faces moved, where the file resolves them all (CADIR 11 does; IR 10 gave an opaque group).
+    faces: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -39,7 +39,10 @@ def test_the_refusal_carries_the_distance_and_the_size_of_what_it_cannot_choose_
             MAPPERS["OffsetFaces"](feature, ctx)
     message = str(refused.value)
     assert "distance (-0.3 mm)" in message
-    assert "lists all 15 face(s) of its 1 body(ies) with no geometry" in message
+    # CADIR 11 counts the input state over the whole design (IR 10: 15 faces of 1 body), and it
+    # names the faces moved, kept in `faces` for a mapper that places them by their witness surface.
+    assert "lists all 119 face(s) of its 5 body(ies) with no geometry" in message
+    assert len(feature.face_motion.faces) == 2
 
 
 def test_a_motion_that_is_not_an_offset_is_refused_by_the_motion():

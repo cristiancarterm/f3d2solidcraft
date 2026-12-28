@@ -996,7 +996,10 @@ def _offset(v: dict, values: _Values) -> dict:
     return {
         "definition": "move_face",
         "motion": {"kind": "offset", "distance": values.number(_dict(sets[0]).get("distance"))},
-        "faces": {"kind": _tagged(faces.get("picks"))[0] or "unknown"},
+        "faces": {
+            "kind": _tagged(faces.get("picks"))[0] or "unknown",
+            "faces": _resolved(faces, "face") or [],
+        },
     }
 
 

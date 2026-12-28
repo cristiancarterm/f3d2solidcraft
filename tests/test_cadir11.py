@@ -911,6 +911,8 @@ def test_offset_faces_and_delete_bodies():
         )
     ).features
     assert (a.definition_kind, a.face_motion.kind, a.face_motion.distance_mm) == ("move_face", "offset", 1.5)
+    # CADIR 11 resolves the faces it moves, which IR 10 left an opaque group
+    assert (a.face_motion.faces_kind, a.face_motion.faces) == ("named", ("f3d:brep:entity#9",))
     assert (b.definition_kind, b.body_op.operand_kind, b.body_op.operand_bodies, b.body_op.mode) == (
         "delete_body",
         "resolved",
