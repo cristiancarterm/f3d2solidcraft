@@ -368,5 +368,5 @@ def test_a_dump_in_an_ir_this_reader_does_not_know_is_refused():
     nothing and only said so in its verification. The IR is named in the dump, so it is checked.
     """
     with pytest.raises(ValueError, match="IR 11.*cadmpeg 0.6"):
-        parse_cadir({"ir_version": 11, "model": {}, "design": {"sketches": [{"id": "s1"}]}})
-    assert parse_cadir({"ir_version": 10, "model": {}}).features == []
+        parse_cadir({"ir_version": "11", "model": {}, "design": {"sketches": [{"id": "s1"}]}})
+    assert parse_cadir({"ir_version": "10", "model": {}}).features == []

@@ -130,3 +130,22 @@ def test_a_design_is_saved_and_opened_again(tools, tmp_path):
         eng.open(saved)
         assert eng.body_names() == ["Body1"]
         assert eng.timeline_ids() != []
+
+
+def test_a_parameter_change_rebuilds_what_it_drives(tools):
+    """What the rebuild check (`verify.check_rebuild`) relies on, on the engine it runs against.
+
+    The check nudges one parameter, requires the geometry to move and reads `errors` off both
+    answers. No design the suite can convert without a private sample exercises it, so the engine
+    side is pinned here on a box whose height is the parameter.
+    """
+    with Engine(tools.solidcraft_cli) as eng:
+        eng.new_design()
+        eng.execute("parameters.add", {"name": "H", "expression": "10 mm"})
+        eng.execute("solid.box", {"length": 20, "width": 30, "height": "H"})
+        before = eng.measure()["total"]["volume_mm3"]
+        nudged = eng.execute("parameters.change", {"name": "H", "expression": "(10 mm) * 1.01"})
+        assert eng.measure()["total"]["volume_mm3"] == pytest.approx(before * 1.01)
+        back = eng.execute("parameters.change", {"name": "H", "expression": "10 mm"})
+        assert eng.measure()["total"]["volume_mm3"] == pytest.approx(before)
+        assert not (nudged.get("errors") or back.get("errors"))

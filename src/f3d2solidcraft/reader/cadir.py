@@ -830,7 +830,7 @@ def _foreign(ident: str) -> bool:
 # The IR of cadmpeg's dump this parser reads: the one cadmpeg 0.6 writes. cadmpeg 0.7 writes IR 11,
 # which moved sketches, features and parameters from `model` to a `design` section, and read as IR 10
 # it gave a design with nothing in it. A dump that names another IR is refused instead.
-CADIR_VERSION = 10
+CADIR_VERSION = "10"  # a string in the dump: "ir_version": "10"
 
 
 def parse_cadir(data: dict) -> CadirParts:
