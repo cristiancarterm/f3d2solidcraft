@@ -603,15 +603,19 @@ def test_edges_picked_by_a_rule_over_faces_carry_no_count():
     assert (op.value, op.edge_count, op.edge_points) == (2.0, None, ())
 
 
-def test_a_two_distance_chamfer_is_not_read_as_a_distance_and_an_angle():
-    size = {"kind": "distances", "value": {"first": literal(5.0), "second": literal(10.0)}}
-    chamfer = {"sets": [{"edges": {"picks": {"kind": "named", "value": []}}, "size": size}]}
-    assert (
-        parse_cadir(document([feature(fid("Chamfer", 1, 41), "Chamfer1", "chamfer", chamfer)]))
-        .features[0]
-        .edge_op
-        is None
+def test_a_two_distance_chamfer_reads_both_distances_their_parameters_and_its_flip():
+    size = {"kind": "distances", "value": {"first": literal(5.0), "second": param(8)}}
+    chamfer = {
+        "sets": [{"edges": {"picks": {"kind": "named", "value": []}}, "size": size, "flip": literal(True)}]
+    }
+    doc = document(
+        [feature(fid("Chamfer", 1, 41), "Chamfer1", "chamfer", chamfer)],
+        parameters=[parameter(8, "d8", 10.0)],
     )
+    op = parse_cadir(doc).features[0].edge_op
+    # not a distance and an angle, which IR 10's `two_distances` was
+    assert (op.value, op.angle_rad, op.distance2, op.flip) == (5.0, None, 10.0, True)
+    assert (op.value_param, op.distance2_param) == (None, "d8")
 
 
 def test_a_datum_plane_reads_its_resolved_frame():

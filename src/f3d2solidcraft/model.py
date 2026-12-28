@@ -464,6 +464,12 @@ class EdgeOp:
     # `solid.fillet` takes exactly a point on each edge, so where this is filled there is nothing to
     # search for (spec section 107). Empty when the file resolves no edge, or only some of them.
     edge_points: tuple[Vec3, ...] = ()
+    # A two-distance chamfer (CADIR 11 `distances`): the second distance, whether the faces swap,
+    # and the parameter driving each distance where the file names one.
+    distance2: float | None = None
+    flip: bool = False
+    value_param: str | None = None
+    distance2_param: str | None = None
 
 
 @dataclass(frozen=True)

@@ -143,6 +143,10 @@ def _regions(value: dict) -> tuple[tuple[int, tuple[int, ...]], ...]:
     return tuple(parsed)
 
 
+def _name(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _number(value: object) -> float | None:
     """A finite float, or None when the CADIR holds anything else, so the feature stays unmapped."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -347,6 +351,21 @@ def _edge_op(
     if spec.get("kind") == "distance":
         distance = _number(spec.get("distance"))
         return EdgeOp("chamfer", distance, None, count, edge_points) if distance is not None else None
+    if spec.get("kind") == "distances":
+        first, second = _number(spec.get("first")), _number(spec.get("second"))
+        if first is None or second is None:
+            return None
+        return EdgeOp(
+            "chamfer",
+            first,
+            None,
+            count,
+            edge_points,
+            distance2=second,
+            flip=spec.get("flip") is True,
+            value_param=_name(spec.get("first_parameter")),
+            distance2_param=_name(spec.get("second_parameter")),
+        )
     if spec.get("kind") == "two_distances":
         # cadmpeg 0.6.7 and earlier: despite the name, "second" is an angle in radians.
         first, second = _number(spec.get("first")), _number(spec.get("second"))

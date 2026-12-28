@@ -765,9 +765,20 @@ def _chamfer(fid: str, v: dict, values: _Values, topologies: dict) -> dict:
                 "distance": values.number(_dict(sizev).get("distance")),
                 "angle": values.number(_dict(sizev).get("angle")),
             }
+        elif size == "distances":
+            # Two distances, which IR 10's `two_distances` was not (its second was an angle): kept
+            # under their own name, each with the parameter driving it, and `flip`, which says which
+            # face takes the first.
+            first, second = _dict(sizev).get("first"), _dict(sizev).get("second")
+            spec = {
+                "kind": "distances",
+                "first": values.number(first),
+                "second": values.number(second),
+                "first_parameter": values.parameter(first)[0],
+                "second_parameter": values.parameter(second)[0],
+                "flip": values.flag(s.get("flip")) is True,
+            }
         else:
-            # `distances` is two distances, which IR 10's `two_distances` was not (its second was an
-            # angle): kept under its own name, which the edge op reader does not map.
             spec = {"kind": size or "unknown"}
         groups.append({"edges": _edges(fid, s.get("edges"), topologies), "spec": spec})
     return {"definition": "chamfer", "groups": groups}
