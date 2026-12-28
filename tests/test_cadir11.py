@@ -502,6 +502,25 @@ def test_a_two_sided_extrude_reads_both_sides_and_the_parameter_each_names():
     assert (ex.length_mm, ex.distance_param, ex.negated_side) == (12.5, "d7", True)
 
 
+def test_an_extrude_that_starts_off_its_sketch_plane_reads_the_offset_and_its_parameter():
+    body = extrude([])
+    body["origin"] = {"kind": "offset", "value": {"kind": "negated", "value": pid(8)}}
+    doc = document(
+        [feature(EXTRUDE_F, "Extrude1", "extrude", body)],
+        parameters=[parameter(8, "d8", -4.5, EXTRUDE_F)],
+    )
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.origin_kind, ex.start_offset_mm, ex.start_offset_param, ex.start_offset_negated) == (
+        "offset",
+        4.5,
+        "d8",
+        True,
+    )
+    body["origin"] = {"kind": "profile_plane"}
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.origin_kind, ex.start_offset_mm, ex.start_offset_param) == ("profile_plane", 0.0, None)
+
+
 def edge_seed(n: int, point):
     return {
         "target": {"kind": "native", "value": {}},

@@ -684,11 +684,19 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict) -> dict:
     direction, dv = _tagged(v.get("direction"))
     reversed_ = direction == "profile_normal" and values.flag(_dict(dv).get("reversed")) is True
     op = _operation(v.get("output"))
+    origin, ov = _tagged(v.get("origin"))
+    start: dict = {"kind": origin or "unknown"}
+    if origin == "offset":
+        # How far from the sketch plane the extrude starts, the way it runs (spec section 5 of CADIR
+        # 11 calls it the origin of the span): a dimension, so a parameter can drive it.
+        name, negated = values.parameter(ov)
+        start.update(length=values.number(ov), parameter=name, negated=negated)
     return {
         "definition": "extrude",
         "profile": _profile(v.get("profile"), entities, loops),
         "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
         "extent": extent,
+        "start": start,
         "op": op,
     }
 

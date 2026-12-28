@@ -197,6 +197,36 @@ def _two_sides(ex) -> None:
 
 
 def _extent(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
+    """Where `solid.extrude` is told to start and how far to go: a distance, or through everything."""
+    extent, warnings = _reach(ctx, feature)
+    if feature.extrude.origin_kind == "offset":
+        extent["start_offset"], more = _start_offset(ctx, feature.extrude)
+        warnings = warnings + more
+    return extent, warnings
+
+
+def _start_offset(ctx: Context, ex) -> tuple[str, list[str]]:
+    """The offset the extrude starts at, as SolidCraft measures it: along the sketch normal.
+
+    Fusion runs it the way the extrude does, so a reversed extrude starts on the other side of its
+    plane. Read on a public design: an offset of 4.6 mm on a reversed extrude 5 mm deep puts its new
+    points at -4.6 and -9.6 mm along the normal. SolidCraft 0.75.0 runs `start_offset` along the
+    normal whatever `direction` says: a 10x10 square at `start_offset: 2 mm, distance: 5 mm` spans
+    z 2..7, and with `direction: negative` -3..2.
+    """
+    name, warnings = ex.start_offset_param, []
+    if name and name in ctx.param_names:
+        expression = ctx.param_names[name]
+        if ex.start_offset_negated:
+            expression = negated(expression)
+    else:
+        expression = f"{ex.start_offset_mm} mm"
+        if name:
+            warnings.append(f"extrude start offset is not parametric: {name} missing")
+    return (negated(expression) if ex.reversed else expression), warnings
+
+
+def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """How far `solid.extrude` is told to go: a distance, or through everything.
 
     Both come out as the extent half of the command's parameters, so the real extrude and the
@@ -1309,6 +1339,13 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         raise Unsupported(f"extrude extent {ex.extent_kind}")
     if ex.extent_kind == "two_sided":
         _two_sides(ex)
+    if ex.origin_kind not in ("profile_plane", "offset"):
+        raise Unsupported(f"extrude start {ex.origin_kind}")
+    if ex.origin_kind == "offset" and (ex.extent_kind == "two_sided" or ex.termination == "to_face"):
+        # Which way the offset runs is measured on one-sided extrudes only.
+        raise Unsupported(
+            f"extrude with an offset start and two sides or a face to stop at ({ex.extent_kind}, {ex.termination})"
+        )
     if ex.termination not in _TERMINATIONS:
         raise Unsupported(f"extrude termination {ex.termination}")
     if ex.termination == "to_face":

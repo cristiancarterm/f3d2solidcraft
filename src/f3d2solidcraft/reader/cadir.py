@@ -530,6 +530,9 @@ def _extrude(
         (extent.get("second") or {}).get("termination") or {} if extent.get("kind") == "two_sided" else {}
     )
     length = termination.get("length") if termination.get("kind") == "blind" else None
+    # Where the extrude starts: CADIR 11 names it, IR 10 did not and always started on the plane.
+    start = defn.get("start") if isinstance(defn.get("start"), dict) else {"kind": "profile_plane"}
+    offset = _number(start.get("length"))
     second_length = second.get("length") if second.get("kind") == "blind" else None
     trimmed = _trimmed_regions(value)
     to_face: tuple[tuple[float, float, float], ...] = ()
@@ -555,6 +558,10 @@ def _extrude(
         second_length_mm=float(second_length) if second_length is not None else None,
         second_distance_param=second.get("parameter") if isinstance(second.get("parameter"), str) else None,
         negated_side=bool(termination.get("negated")) or bool(second.get("negated")),
+        origin_kind=str(start.get("kind") or "unknown"),
+        start_offset_mm=offset or 0.0,
+        start_offset_param=start.get("parameter") if isinstance(start.get("parameter"), str) else None,
+        start_offset_negated=bool(start.get("negated")),
         to_face_points=to_face,
         regions=_regions(value),
         trimmed_regions=len(trimmed),

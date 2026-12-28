@@ -155,6 +155,12 @@ class Extrude:
     # Whether a side binds the negation of its parameter. The one-sided path reads the sign off the
     # parameter's value; a two-sided one has no rule for it yet, so the mapper refuses it.
     negated_side: bool = False
+    # Where it starts: `profile_plane`, or `offset` by `start_offset_mm` the way the extrude runs,
+    # driven by `start_offset_param` (its negation when `start_offset_negated`).
+    origin_kind: str = "profile_plane"
+    start_offset_mm: float = 0.0
+    start_offset_param: str | None = None
+    start_offset_negated: bool = False
     regions: tuple[tuple[int, tuple[int, ...]], ...] = ()  # sketch_regions: (outer loop, hole loops)
     # sketch_selection: how many members the opaque selection group holds. **Not** how many
     # profiles or regions Fusion picked: measured on the corpus, `Extrude 1` of `corpus-05`
