@@ -28,30 +28,35 @@ def _combines(design):
 
 
 def test_a_combine_whose_target_is_a_state_id_is_refused_by_the_target(corpus_ctx):
-    """Ordinal 46: refused by the kind of the target, which is the thing that is missing.
+    """Ordinal 46, whose target IR 10 named by an id of its kernel state (`historical`).
 
-    Not by the arithmetic, although that does not close for it either — section 104's lesson is
-    that refusing by the wrong field sends the reader looking in the wrong place.
+    CADIR 11 resolves it to a body of the design, and its tools too, so the refusal moved from the
+    target's kind to the count the mapper still checks: 1 target and 2 tools out of the 6 bodies of
+    its input state, counted over the whole design (IR 10 counted 5).
     """
     with corpus_ctx(CAJA) as ctx:
         add_parameters(ctx)
         feature = next(f for f in ctx.design.features if f.ordinal == 46)
-        with pytest.raises(Unsupported, match="names its target as 'historical'"):
+        assert feature.combine.target_kind == "resolved_set" and len(feature.combine.tool_bodies) == 2
+        with pytest.raises(Unsupported, match="1 target and 2 tools out of the 6 bodies"):
             MAPPERS["Combine"](feature, ctx)
 
 
 def test_a_combine_whose_count_closes_is_refused_all_the_same(corpus_ctx):
-    """Ordinals 25 and 27, the two the census called reachable: refused, citing the measurement.
+    """Ordinals 25 and 27, the two the census called reachable because 1 target and 2 tools made up
+    the 3 bodies IR 10 gave their state.
 
-    This is the test that would have to change for the family to be rebuilt, so it says plainly
-    what the refusal rests on rather than just matching the words.
+    CADIR 11 counts the whole design's bodies in that state (5 and 4), so the count no longer
+    closes; and it names the two tools of each, which IR 10 left an opaque set. A mapper building
+    from those named tools is the change this family waits for, not a count.
     """
     with corpus_ctx(CAJA) as ctx:
         add_parameters(ctx)
-        for ordinal in (25, 27):
+        for ordinal, state in ((25, 5), (27, 4)):
             feature = next(f for f in ctx.design.features if f.ordinal == ordinal)
-            assert feature.combine.target_count + feature.combine.tool_count == feature.combine.state_bodies
-            with pytest.raises(Unsupported, match="joining them leaves exactly as much"):
+            assert (feature.combine.target_count, len(feature.combine.tool_bodies)) == (1, 2)
+            assert feature.combine.state_bodies == state
+            with pytest.raises(Unsupported, match=f"out of the {state} bodies of its state"):
                 MAPPERS["Combine"](feature, ctx)
 
 
@@ -82,7 +87,8 @@ def test_the_other_bodies_of_the_state_are_measurably_not_the_tools(corpus_desig
         with Oracle.open(eng, step) as oracle:
             replay(design, eng, oracle)
             mine = [n for n in eng.body_names() if n not in set(oracle.bodies)]
-            assert len(mine) == feature.combine.state_bodies == 3
+            # 3 bodies of the design stand here; CADIR 11 counts 5 in the file's state, IR 10 counted 3.
+            assert len(mine) == 3
             assert len(eng.body_names()) == 6  # the design's three and the reference's three
             target, tool_names = mine[0], mine[1:]
             reference = oracle.standing_for(target, declared_reference(design, feature, oracle.bodies))
@@ -95,7 +101,9 @@ def test_the_other_bodies_of_the_state_are_measurably_not_the_tools(corpus_desig
     # were measured to have (2.0 %, spec section 134), so it is not only sampling: the bodies at
     # ordinal 25 may differ between the engines too, and this does not separate the two. What the
     # test is for holds on either: the join covers none of what is missing (spec section 146).
-    assert before[0] == pytest.approx(2966.142, abs=0.01)
+    # 684.909 under CADIR 11 (cadmpeg 0.7.18, SolidCraft 0.75.0): the replay up to ordinal 25 is
+    # not the one IR 10 gave, so the target covers a different share of its reference body.
+    assert before[0] == pytest.approx(684.909, abs=0.01)
     # Not "close enough": the same number. Joining those two bodies covered nothing of what the
     # reference was missing.
     assert after[0] == pytest.approx(before[0], abs=0.01)

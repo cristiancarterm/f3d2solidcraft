@@ -24,19 +24,20 @@ def _mirror(design):
 
 
 def test_the_reader_reads_the_one_pattern_of_the_corpus_whole(corpus_design):
-    """Half resolved and half not, which is the whole character of this family."""
+    """Half resolved and half not under IR 10; CADIR 11 resolves the plane too (the yz plane)."""
     pattern = _mirror(corpus_design(CAJA)).pattern
     assert pattern.form == "mirror"
-    assert pattern.pattern_kind == "unresolved"
+    assert pattern.pattern_kind == "resolved"
     assert pattern.seed_kind == "bodies"
     assert pattern.seed_bodies == (SEED,)
 
 
 def test_the_refusal_blames_the_pattern_and_not_the_seed(corpus_ctx):
-    """The plane is what the **file** leaves out, so it is what the refusal names (section 104)."""
+    """IR 10 left the plane out, and the refusal named it (section 104). CADIR 11 gives the plane, so
+    what is missing here is the seed, which nothing has rebuilt in this context."""
     with corpus_ctx(CAJA) as ctx:
         feature = _mirror(ctx.design)
-        with pytest.raises(Unsupported, match="resolves nothing of the pattern itself"):
+        with pytest.raises(Unsupported, match="seed body\\(ies\\) of this mirror pattern were not rebuilt"):
             MAPPERS["Mirror"](feature, ctx)
 
 
@@ -68,6 +69,10 @@ def test_the_seed_the_file_resolves_is_not_a_body_the_replay_can_reach(corpus_de
     The file also places that id thirteen ordinals **later**: `Combine 3` at ordinal 46 is what
     declares `…brep:entity#4` as its output. So the id names the design's finished third body, not
     the body the mirror operated on.
+
+    Re-measured on CADIR 11 (cadmpeg 0.7.18): the outputs read from the states around each feature
+    show ordinal 30 making that body, before the mirror, so the id does name the body the mirror
+    takes; what keeps it out of reach is that ordinal 32 changes it and falls back.
     """
     whole = corpus_design(CAJA)
     before = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal <= 32])
@@ -75,14 +80,16 @@ def test_the_seed_the_file_resolves_is_not_a_body_the_replay_can_reach(corpus_de
         eng.new_design()
         result, ctx = replay(before, eng, None)
         standing = eng.body_names()
-    # Four bodies stand in the engine and not one of them answers to an id of the file.
+    # CADIR 11 (cadmpeg 0.7.18): the four bodies standing answer to ids of the file, the seed among
+    # them, and the seed is still condemned: ordinal 32 changes it and fell back. 10 features fell.
     assert len(standing) == 4
-    assert ctx.body_names == {}
-    assert sum(1 for r in result.features if r.status in ("fallback", "failed")) == 9
+    assert len(ctx.body_names) == 4 and SEED in ctx.body_names
+    assert sum(1 for r in result.features if r.status in ("fallback", "failed")) == 10
     assert SEED in result.fallback_bodies
-    # And who declares that id, in the file's own records: thirteen ordinals after the mirror.
+    # The features that change that body, read from the states around each: ordinal 30 makes it,
+    # before the mirror. IR 10 declared it only as the output of ordinal 46.
     producer = [f.ordinal for f in whole.features if SEED in f.outputs]
-    assert producer == [46]
+    assert producer == [30, 32, 46, 48]
 
 
 def test_the_report_no_longer_files_mirror_as_a_mapper_still_to_write():
