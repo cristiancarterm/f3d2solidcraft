@@ -523,8 +523,14 @@ def _extrude(
     if profile.get("kind") == "sketch" and isinstance(profile.get("value"), str):
         value = {"sketch": profile["value"]}
     extent = defn.get("extent", {})
-    termination = (extent.get("side") or {}).get("termination") or {}
+    # A two-sided extent states its first side, along the direction, and its second, the other way.
+    first = extent.get("first") if extent.get("kind") == "two_sided" else extent.get("side")
+    termination = (first or {}).get("termination") or {}
+    second = (
+        (extent.get("second") or {}).get("termination") or {} if extent.get("kind") == "two_sided" else {}
+    )
     length = termination.get("length") if termination.get("kind") == "blind" else None
+    second_length = second.get("length") if second.get("kind") == "blind" else None
     trimmed = _trimmed_regions(value)
     to_face: tuple[tuple[float, float, float], ...] = ()
     face = termination.get("face") if termination.get("kind") == "to_face" else None
@@ -542,6 +548,13 @@ def _extrude(
         extent_kind=extent.get("kind", "unknown"),
         termination=termination.get("kind", "unknown"),
         length_mm=float(length) if length is not None else None,
+        distance_param=termination.get("parameter")
+        if isinstance(termination.get("parameter"), str)
+        else None,
+        second_termination=second.get("kind", "none"),
+        second_length_mm=float(second_length) if second_length is not None else None,
+        second_distance_param=second.get("parameter") if isinstance(second.get("parameter"), str) else None,
+        negated_side=bool(termination.get("negated")) or bool(second.get("negated")),
         to_face_points=to_face,
         regions=_regions(value),
         trimmed_regions=len(trimmed),

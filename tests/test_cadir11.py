@@ -465,6 +465,39 @@ def test_extrude_operation_direction_and_span_kinds():
     assert (second.extent_kind, second.termination, second.length_mm) == ("one_sided", "through_all", None)
 
 
+def test_a_two_sided_extrude_reads_both_sides_and_the_parameter_each_names():
+    # `between {start, end}`: `end` runs along the direction and `start` the other way, each an
+    # amount the file binds to a parameter of its own.
+    span = {
+        "kind": "between",
+        "start": {"kind": "amount", "value": param(8)},
+        "end": {"kind": "amount", "value": param(7)},
+    }
+    doc = document(
+        [feature(EXTRUDE_F, "Extrude1", "extrude", extrude([], span=span))],
+        parameters=[parameter(8, "d8", 3.0, EXTRUDE_F)],
+    )
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.extent_kind, ex.termination, ex.length_mm, ex.distance_param) == (
+        "two_sided",
+        "blind",
+        12.5,
+        "d7",
+    )
+    assert (ex.second_termination, ex.second_length_mm, ex.second_distance_param) == ("blind", 3.0, "d8")
+    assert ex.negated_side is False
+    span["start"] = {"kind": "through_all"}
+    span["end"] = {"kind": "amount", "value": {"kind": "negated", "value": pid(7)}}
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.second_termination, ex.second_length_mm, ex.second_distance_param) == (
+        "through_all",
+        None,
+        None,
+    )
+    # a side the file binds to the negation of its parameter: the sign is the reader's to report
+    assert (ex.length_mm, ex.distance_param, ex.negated_side) == (12.5, "d7", True)
+
+
 def edge_seed(n: int, point):
     return {
         "target": {"kind": "native", "value": {}},

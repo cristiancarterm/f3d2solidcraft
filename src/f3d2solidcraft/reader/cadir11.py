@@ -131,6 +131,14 @@ class _Values:
             return -number if kind == "negated" else number
         return None
 
+    def parameter(self, dimension: object) -> tuple[str | None, bool]:
+        """The name of the parameter a dimension binds, and whether it binds its negation."""
+        kind, value = _tagged(dimension)
+        if kind in ("parameter", "negated") and isinstance(value, str):
+            name = _dict(self.by_id.get(value)).get("name")
+            return (name if isinstance(name, str) else None), kind == "negated"
+        return None, False
+
     def flag(self, dimension: object) -> bool | None:
         kind, value = _tagged(dimension)
         if kind == "literal" and isinstance(value, bool):
@@ -635,7 +643,13 @@ def _limit(limit: object, values: _Values) -> dict:
     kind, value = _tagged(limit)
     if kind == "amount":
         length = values.number(value)
-        return {"kind": "blind", "length": abs(length) if length is not None else None}
+        name, negated = values.parameter(value)
+        return {
+            "kind": "blind",
+            "length": abs(length) if length is not None else None,
+            "parameter": name,
+            "negated": negated,
+        }
     if kind == "through_all":
         return {"kind": "through_all"}
     if kind == "to_geometry":

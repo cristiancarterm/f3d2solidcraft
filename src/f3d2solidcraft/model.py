@@ -147,6 +147,14 @@ class Extrude:
     # with geometry (spec section 150).
     to_face_points: tuple[Vec3, ...] = ()
     distance_param: str | None = None  # Fusion parameter name driving the distance
+    # A two-sided extent's second side, the one against the direction: where it stops, how far, and
+    # the parameter that drives it. `none` for a one-sided extent.
+    second_termination: str = "none"
+    second_length_mm: float | None = None
+    second_distance_param: str | None = None
+    # Whether a side binds the negation of its parameter. The one-sided path reads the sign off the
+    # parameter's value; a two-sided one has no rule for it yet, so the mapper refuses it.
+    negated_side: bool = False
     regions: tuple[tuple[int, tuple[int, ...]], ...] = ()  # sketch_regions: (outer loop, hole loops)
     # sketch_selection: how many members the opaque selection group holds. **Not** how many
     # profiles or regions Fusion picked: measured on the corpus, `Extrude 1` of `corpus-05`

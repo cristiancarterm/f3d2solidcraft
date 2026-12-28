@@ -167,18 +167,33 @@ class _Scope:
         return self.name
 
 
-def _distance(ctx: Context, feature: Feature) -> tuple[str, list[str]]:
-    """The extrude distance expression, plus a warning when it cannot follow its parameter."""
-    ex = feature.extrude
-    name = ex.distance_param
+def _distance(ctx: Context, length_mm: float | None, name: str | None) -> tuple[str, list[str]]:
+    """An extrude distance expression, plus a warning when it cannot follow its parameter."""
     param = next((p for p in ctx.design.parameters if p.name == name), None) if name else None
     if name and (param is None or name not in ctx.param_names):
-        return f"{ex.length_mm} mm", [f"extrude distance is not parametric: {name} missing"]
+        return f"{length_mm} mm", [f"extrude distance is not parametric: {name} missing"]
     if param is None:
-        return f"{ex.length_mm} mm", []
+        return f"{length_mm} mm", []
     sc = ctx.param_names[name]
     # Fusion stores a reversed extrude as a negative distance; direction carries the sign here.
     return (negated(sc) if (param.value_mm or 0.0) < 0 else sc), []
+
+
+def _two_sides(ex) -> None:
+    """Refuse a two-sided extent this mapper cannot state: each side a length or through all."""
+    sides = (ex.termination, ex.second_termination)
+    if any(s not in ("blind", "through_all") for s in sides):
+        raise Unsupported(f"two-sided extrude terminations {sides[0]} and {sides[1]}")
+    if (ex.termination == "blind" and ex.length_mm is None) or (
+        ex.second_termination == "blind" and ex.second_length_mm is None
+    ):
+        raise Unsupported("the file gives a side of this two-sided extrude no length to build it to")
+    if ex.negated_side:
+        # One-sided, a negative parameter turns the extrude round and `direction` carries it; with
+        # two sides nothing in the corpus shows whether the side flips or the length goes negative.
+        raise Unsupported(
+            "a side of this two-sided extrude binds a negated parameter, which no case measures"
+        )
 
 
 def _extent(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
@@ -190,15 +205,28 @@ def _extent(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     `through_all` upwards takes 785.27 mm³, which is the half above it (pi*25*10 = 785.40) and not
     the 1570.8 of both halves, so a reversed extrude still cuts only its own way (section 104).
     """
-    if feature.extrude.termination == "through_all":
+    if feature.extrude.termination == "through_all" and feature.extrude.extent_kind == "one_sided":
         return {"through_all": True}, []
     if feature.extrude.termination == "to_face":
         distance = _to_face_distance(ctx, feature)
         return {"distance": f"{distance:.10g} mm"}, [
             f"to_face read as the plane its bounding edges share, {distance:.6g} mm along the sketch normal"
         ]
-    distance, warnings = _distance(ctx, feature)
-    return {"distance": distance}, warnings
+    ex = feature.extrude
+    distance, warnings = _distance(ctx, ex.length_mm, ex.distance_param)
+    extent = {"distance": distance}
+    if ex.extent_kind == "two_sided":
+        # `distance` is the side along `direction` and `distance2` the other one, measured on
+        # SolidCraft 0.75.0: a 10x10 square at `distance: 5 mm, distance2: 3 mm` spans z -3..5, and
+        # with `direction: negative` -5..3. CADIR 11's `end` is the first side, `start` the second.
+        if ex.termination == "through_all":
+            extent = {"through_all": True}
+        if ex.second_termination == "through_all":
+            extent["through_all2"] = True
+        else:
+            extent["distance2"], more = _distance(ctx, ex.second_length_mm, ex.second_distance_param)
+            warnings += more
+    return extent, warnings
 
 
 def _picks_for(loops: list, targets) -> list[dict] | None:
@@ -1258,8 +1286,10 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # opaque profile, and all 4 used to be refused by it (spec section 104).
     if ex is None:
         raise Unsupported("extrude profile kind missing")
-    if ex.extent_kind != "one_sided":
+    if ex.extent_kind not in ("one_sided", "two_sided"):
         raise Unsupported(f"extrude extent {ex.extent_kind}")
+    if ex.extent_kind == "two_sided":
+        _two_sides(ex)
     if ex.termination not in _TERMINATIONS:
         raise Unsupported(f"extrude termination {ex.termination}")
     if ex.termination == "to_face":

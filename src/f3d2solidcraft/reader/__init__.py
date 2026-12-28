@@ -97,7 +97,7 @@ def read_design(f3d: Path, cadmpeg: Path, workdir: Path) -> Design:
         extrude = f.extrude
         if extrude is not None:
             along = next((p.name for p in owned if p.role == "AlongDistance"), None)
-            extrude = dataclasses.replace(extrude, distance_param=along)
+            extrude = dataclasses.replace(extrude, distance_param=along or extrude.distance_param)
         if paired and f.sketch in sketches:
             positional[f.sketch] = owned
         features.append(
