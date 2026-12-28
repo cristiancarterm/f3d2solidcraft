@@ -75,8 +75,8 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
     assert code == 0 and report["verification"]["ok"] is True
     assert report["unpaired_features"] == 0
     # CADIR 11 (cadmpeg 0.7.18): 49 timeline features where IR 10 listed 37; 21 exact, 2 fallback
-    # and 14 failed under IR 10.
-    assert report["counts"] == {"exact": 25, "inferred": 0, "fallback": 24, "failed": 0, "skipped": 0}
+    # and 14 failed under IR 10. `Latch Extrude` is exact since its offset start is read.
+    assert report["counts"] == {"exact": 26, "inferred": 0, "fallback": 23, "failed": 0, "skipped": 0}
     # The user's own feature names: 7 extrudes follow a parameter (5 under IR 10, named `Extrude N`).
     extrudes = [(feature, expression) for source, feature, expression in linked if "Extrude" in feature]
     assert len(extrudes) == 7
