@@ -13,6 +13,7 @@ from f3d2solidcraft.geometry import (
     direct_children,
     interior_point,
     polygon_area,
+    polygon_centroid,
     profile_area,
     profile_polygon,
 )
@@ -118,6 +119,11 @@ MAX_REGIONS = 29
 # circle drawn with 48 segments is 0.29 % under the circle itself; a fragment of a profile is out
 # by far more than that.
 PROFILE_TOLERANCE = 0.01
+
+# How far, as a share of the side of a square of its area, a region's centre may sit from the one
+# the file's boundary has and still be taken for it. Two regions with the same curves sit apart by
+# about their size; the polygon a boundary is drawn as moves its centre by well under 1 %.
+CENTRE_TOLERANCE = 0.05
 
 # What a trial reports: (original not covered, material the original lacks), or None when that
 # candidate could not be read at all — the engine would not build it, or nobody could measure it.
@@ -461,6 +467,22 @@ def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float
     return worst
 
 
+def _centre(sketch, boundary, rings) -> tuple[float, float] | None:
+    """The centre of area of a trimmed region less its holes, or None when it cannot be drawn."""
+    try:
+        outer = boundary_polygon(sketch, boundary)
+        pieces = [(polygon_area(outer), polygon_centroid(outer))]
+        pieces += [
+            (-polygon_area(p), polygon_centroid(p)) for p in (boundary_polygon(sketch, r) for r in rings)
+        ]
+    except UnsupportedGeometry:
+        return None
+    total = sum(a for a, _ in pieces)
+    if total <= 0.0:
+        return None
+    return (sum(a * c[0] for a, c in pieces) / total, sum(a * c[1] for a, c in pieces) / total)
+
+
 def _trimmed_picks(
     ctx: Context,
     sketch,
@@ -522,6 +544,22 @@ def _trimmed_picks(
             if frozenset(p.get("curves") or ()) == wanted
             and {frozenset(h) for h in p.get("holes") or ()} == wanted_holes
         ]
+        if len(matches) > 1:
+            # Whole curves can bound more than one region: a chord across a circle bounds both
+            # halves with the same two. The engine gives each region's centre, and the file's
+            # boundary has one, so the region is the one whose area and centre are the boundary's.
+            centre = _centre(sketch, boundary, rings)
+            reach = CENTRE_TOLERANCE * math.sqrt(max(described, 0.0))
+            matches = [
+                i
+                for i in matches
+                if math.isclose(
+                    described, float(profiles[i].get("area_mm2") or 0.0), rel_tol=PROFILE_TOLERANCE
+                )
+                and centre is not None
+                and isinstance(profiles[i].get("centroid_sketch"), list)
+                and math.dist(centre, profiles[i]["centroid_sketch"][:2]) <= reach
+            ] or matches
         if len(matches) != 1:
             raise Unsupported(
                 f"the trimmed boundary's {len(wanted)} curve(s) match {len(matches)} of "

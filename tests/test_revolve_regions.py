@@ -45,9 +45,8 @@ def _run(engine, **more):
         op="new_body",
         extent_kind="one_sided",
         angle_rad=3.141592653589793,
-        axis_origin=(0.0, 0.0, 0.0),
         axis_direction=(0.0, 1.0, 0.0),
-        **{"regions": ((0, ()),), "region_count": 1, **more},
+        **{"axis_origin": (0.0, 0.0, 0.0), "regions": ((0, ()),), "region_count": 1, **more},
     )
     feature = Feature(
         ordinal=2,
@@ -75,3 +74,32 @@ def test_the_declared_region_is_the_engine_region_with_the_same_curves():
 def test_a_region_no_engine_region_matches_is_refused():
     with pytest.raises(Unsupported, match="covers 0.000 mm"):
         _run(_Engine(), regions=((0, (1,)),))
+
+
+def test_an_axis_off_the_sketch_origin_is_given_as_a_point_and_a_direction_and_the_turn_keeps_its_side():
+    # SolidCraft turns a profile towards the sketch normal's side whatever way an {origin, dir} axis
+    # points, Fusion the right-hand way about its axis: the square right of an axis along +y moves
+    # towards -z, against this sketch's +z normal, so the engine is told the opposite angle.
+    engine = _Engine()
+    _run(engine, axis_origin=(5.0, 0.0, 0.0))
+    ((_, params),) = engine.revolved
+    assert params["axis"] == {"origin": [5.0, 0.0, 0.0], "dir": [0.0, 1.0, 0.0]}
+    assert params["angle"] == "-180 deg"
+
+
+def test_the_engine_turns_towards_the_sketch_normal_whatever_way_the_axis_points(tools):
+    """The engine measurement the sign above rests on, kept as a tripwire."""
+    from f3d2solidcraft.engine import Engine
+
+    with Engine(tools.solidcraft_cli) as eng:
+        eng.new_design()
+        heights = []
+        for direction in ([0, 1, 0], [0, -1, 0]):
+            eng.execute("sketch.create", {"plane": "XY"})
+            eng.execute("sketch.rectangle.two_point", {"p0": [10, 0], "p1": [20, 10]})
+            eng.execute("sketch.finish", {})
+            params = {"axis": {"origin": [0, 0, 0], "dir": direction}, "angle": "90 deg", "profiles": "all"}
+            name = eng.execute("solid.revolve", {**params, "operation": "new"})["created_bodies"][0]
+            body = next(b for b in eng.body_readings([name]) if b["name"] == name)
+            heights.append(body["center_of_mass"][2])
+    assert heights[0] > 0 and heights[1] > 0

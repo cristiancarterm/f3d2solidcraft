@@ -284,6 +284,20 @@ def nurbs_points(
     return out
 
 
+def polygon_centroid(poly: list[Point2]) -> Point2:
+    """The centre of area of a closed polygon, whichever way it winds."""
+    twice, cx, cy = 0.0, 0.0, 0.0
+    for i, (x1, y1) in enumerate(poly):
+        x2, y2 = poly[(i + 1) % len(poly)]
+        cross = x1 * y2 - x2 * y1
+        twice += cross
+        cx += (x1 + x2) * cross
+        cy += (y1 + y2) * cross
+    if twice == 0.0:
+        raise UnsupportedGeometry("a boundary that encloses no area has no centre")
+    return cx / (3.0 * twice), cy / (3.0 * twice)
+
+
 def polygon_area(poly: list[Point2]) -> float:
     """Unsigned area of a closed polygon, whichever way it winds."""
     total = 0.0

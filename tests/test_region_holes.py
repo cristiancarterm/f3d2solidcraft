@@ -68,3 +68,23 @@ def test_an_area_the_holes_do_not_account_for_is_refused():
     shrunk[1]["area_mm2"] = 50.0
     with pytest.raises(Unsupported, match="describes"):
         _trimmed_picks(_ctx(), _sketch(), (SQUARE,), shrunk, [], holes=((HOLE,),))
+
+
+def test_regions_with_the_same_curves_are_told_apart_by_where_their_centre_lies():
+    # A line across a circle makes two regions bounded by the same two curves; the file's boundary
+    # is the half below the line, and only its centre tells which engine region that is.
+    circle = SketchEntity("c", "circle", False, {"kind": "circle", "center": {"u": 0, "v": 0}, "radius": 2.0})
+    chord = SketchEntity(
+        "l", "line", False, {"kind": "line", "start": {"u": 2, "v": 0}, "end": {"u": -2, "v": 0}}
+    )
+    sketch = Sketch(id="s", frame=None, entities=(circle, chord), profiles=(), constraints=())
+    lower = (TrimmedSegment("c", math.pi, 2 * math.pi, False), TrimmedSegment("l", 0.0, 1.0, False))
+    half = math.pi * 2.0
+    profiles = [
+        {"curves": ["C", "L"], "holes": [], "area_mm2": half, "centroid_sketch": [0.0, 0.8488]},
+        {"curves": ["C", "L"], "holes": [], "area_mm2": half, "centroid_sketch": [0.0, -0.8488]},
+    ]
+    design = Design(source="", parameters=[], sketches={}, features=[], bodies=[])
+    ctx = Context(None, design, {}, {}, {"c": ("C",), "l": ("L",)}, {}, {})
+    picks, _ = _trimmed_picks(ctx, sketch, (lower,), profiles, [])
+    assert picks == [1]
