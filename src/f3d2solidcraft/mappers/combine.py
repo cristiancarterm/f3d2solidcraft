@@ -1,4 +1,7 @@
-"""Combine: read in full, rebuilt never — and the arithmetic that looked like it would work.
+"""Combine: built from the bodies CADIR 11 resolves, and what IR 10 could not say about it.
+
+CADIR 11 resolves the target and each tool to a body of the design (`_resolved` below). The rest is
+the IR 10 history: read in full, rebuilt never, and the arithmetic that looked like it would work.
 
 The file resolves a Combine's target and leaves its tools opaque: a `native_set` of design-records
 that nothing else in the model resolves, so which bodies the tools are cannot be read. What **can**
