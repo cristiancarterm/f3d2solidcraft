@@ -30,11 +30,12 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
     assert status["Sketch1"] == "exact"
     assert status["Extrude1"] == "exact"
     assert status["Extrude2"] == "exact"
-    assert all(s == "fallback" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
+    # Delete Face rebuilds since lot 3, on the two sheet bodies of the surface extrude before it.
+    assert all(s == "exact" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
     # `historical_faces`, a wall this file only showed once ordinal 1 was built (spec section 112),
     # is an extrude from a face of the body since lot 3.
     assert status["Extrude7"] == "exact"
-    assert result.fallback_bodies
+    assert not result.fallback_bodies  # every feature rebuilds since lot 3
     assert result.parameter_warnings == []
 
 

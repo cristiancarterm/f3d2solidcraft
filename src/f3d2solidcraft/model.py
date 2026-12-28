@@ -197,6 +197,13 @@ class Extrude:
     face_points: tuple[Vec3, ...] = ()
     face_normals: tuple[Vec3, ...] = ()
     face_bodies: tuple[str, ...] = ()
+    # A surface extrude (Fusion's `sheet` output): walls only, one body per group of sketch entities
+    # its picks name: the curves it picks, then each region's rings.
+    sheet: bool = False
+    curve_groups: tuple[tuple[str, ...], ...] = ()
+    # The bodies a join, cut or intersect targets, as the file resolves them: a join of several
+    # merges them all into one. Empty where the file names none (IR 10).
+    target_bodies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +259,8 @@ class FaceMotion:
     distance_param: str | None = None
     face_surfaces: tuple[dict, ...] = ()
     face_bodies: tuple[str, ...] = ()
+    # A Delete Face (`kind` "delete"): whether the gap is closed, or left open as a surface body.
+    heal: bool = True
 
 
 @dataclass(frozen=True)

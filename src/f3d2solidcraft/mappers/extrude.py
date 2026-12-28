@@ -1434,7 +1434,7 @@ def _from_faces(feature: Feature, ctx: Context) -> list[str]:
             )
         points.append(list(point))
     operation = _OPERATIONS[ex.op]
-    targets = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    targets = join_targets(ctx, feature)
     face_bodies = {ctx.body_names.get(b) for b in ex.face_bodies}
     params = {
         "faces": points,
@@ -1488,6 +1488,8 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         _to_face_distance(ctx, feature)
     if ex.termination == "blind" and ex.length_mm is None:
         raise Unsupported("the file gives this extrude a blind extent and no length to build it to")
+    if ex.sheet:
+        return _surface(feature, ctx)
     if ex.profile_kind == "historical_faces":
         return _from_faces(feature, ctx)
     supported = ex.sketch is not None and (
@@ -1515,7 +1517,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     extent, warnings = _extent(ctx, feature)
     # While the reference component is in the design, a join or cut must name its bodies or it
     # would also swallow the reference. The trials need the same targets as the real extrude.
-    targets_named = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    targets_named = join_targets(ctx, feature)
     inferred = False
     if ex.profile_kind == "sketch" and len(engine_profiles(ctx, sketch_name)) <= 1:
         # cadmpeg types some extrudes with the sketch itself as the profile: no index, no loop list.
@@ -1712,3 +1714,62 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
             raise Unsupported(f"the regions the measurement chose are no better: {wrong}")
     name_outputs(feature, ctx, out, warnings)
     return ("inferred", warnings) if inferred else warnings
+
+
+def _surface(feature: Feature, ctx: Context) -> list[str]:
+    """A surface extrude: one `surface.extrude` per group of curves the file names, no caps.
+
+    Each group (`Extrude.curve_groups`) is a body of Fusion's, its sketch entities turned into the
+    engine curves they were drawn as; the extent and direction are the solid extrude's, which
+    `surface.extrude` reads the same way (measured: 5 mm spans z 0..5 and -5 mm z -5..0 for both).
+    """
+    ex = feature.extrude
+    if ex.profile_kind != "sketch_curves":
+        raise Unsupported(f"surface extrude profile kind {ex.profile_kind}")
+    if ex.op != "new_body":
+        raise Unsupported(f"surface extrude operation {ex.op}")
+    if "through_all" in (ex.termination, ex.second_termination):
+        raise Unsupported("a surface extrude through everything, which `surface.extrude` does not take")
+    sketch_name = ctx.sketch_names.get(ex.sketch)
+    if sketch_name is None:
+        raise Unsupported("its sketch was not rebuilt")
+    curves = [c for group in ex.curve_groups for c in group]
+    missing = [c for c in curves if not ctx.curve_ids.get(c)]
+    if missing:
+        raise Unsupported(f"{len(missing)} of its {len(curves)} curves were not drawn in the sketch")
+    extent, warnings = _extent(ctx, feature)
+    created: list[str] = []
+    for index, group in enumerate(ex.curve_groups):
+        params = {
+            "sketch": sketch_name,
+            "curves": [curve for c in group for curve in ctx.curve_ids[c]],
+            "direction": "negative" if ex.reversed else "positive",
+            **extent,
+            "name": feature.name if index == 0 else f"{feature.name} ({index + 1})",
+        }
+        created += ctx.engine.execute("surface.extrude", params).get("created_bodies") or []
+    name_outputs(feature, ctx, {"created_bodies": created}, warnings)
+    return warnings
+
+
+_VERBS = {"join": "joins", "cut": "cuts", "intersect": "intersects"}
+
+
+def join_targets(ctx: Context, feature: Feature) -> list[str]:
+    """The bodies a join, cut or intersect is told to take: every one the file resolves.
+
+    A join of several targets merges them into one body: read on a public design, an extrude joins
+    the three bodies built before it and the finished part is one solid. Where the file resolves
+    none (IR 10), the rebuilt bodies of the feature's outputs, as before.
+    """
+    ex = feature.extrude
+    if not ex.target_bodies:
+        return [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    missing = [b for b in ex.target_bodies if b not in ctx.body_names]
+    if missing:
+        verb = _VERBS.get(ex.op, "takes")
+        raise Unsupported(
+            f"{len(missing)} of the {len(ex.target_bodies)} bodies it {verb} were not rebuilt natively",
+            bodies=tuple(missing),
+        )
+    return [ctx.body_names[b] for b in ex.target_bodies]

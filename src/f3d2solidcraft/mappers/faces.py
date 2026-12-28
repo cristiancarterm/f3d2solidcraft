@@ -106,25 +106,25 @@ def _same_surface(wanted: dict, face: dict, placement) -> bool:
     return False
 
 
-def _offset_resolved(feature: Feature, ctx: Context) -> list[str]:
-    """Offset the faces the file names, each found on the rebuilt body by the surface it lies on.
+def _found(feature: Feature, ctx: Context, verb: str, command: str) -> tuple[str, list[list[float]], int]:
+    """The rebuilt body the file's faces are on, a point picking each of them, and its face count.
 
-    `solid.offset_face` takes a point on each face, and the file names each face by its id in the
-    input state, which carries its surface: the face of the rebuilt body on that same surface (a
-    sphere\x27s centre and radius, a cylinder\x27s axis and radius, a plane) is the face. One body per
-    feature, as the command takes; a surface no face or more than one face of the body lies on is
-    refused. Fusion and SolidCraft 0.75.0 both run a positive distance along the face\x27s outward
-    normal (read on a public design: a concave sphere of 1.75 mm offset -0.3 comes out at 2.05).
+    The file names each face by its id in the input state, which carries its surface: the face of
+    the rebuilt body on that same surface (a sphere's centre and radius, a cylinder's axis and
+    radius, a plane) is the face. A plane can hold several faces of a body, so for a planar face
+    the reader also gives a point inside it, taken from its own boundary: that point picks it, once
+    some face of the body is seen on the plane. One body per feature, as the commands take; a
+    surface no face of the body lies on, or a curved one more than one face does, is refused.
     """
     from f3d2solidcraft.mappers.components import holder_of, world_transform
 
     motion = feature.face_motion
     if any(s.get("kind") not in _IDENTIFIED for s in motion.face_surfaces):
         kinds = sorted({str(s.get("kind")) for s in motion.face_surfaces} - set(_IDENTIFIED))
-        raise Unsupported(f"this offset moves a {', '.join(kinds)} face, which this does not find on a body")
+        raise Unsupported(f"this {verb} a {', '.join(kinds)} face, which this does not find on a body")
     bodies = set(motion.face_bodies)
     if len(bodies) != 1:
-        raise Unsupported(f"this offset moves faces of {len(bodies)} bodies, and solid.offset_face takes one")
+        raise Unsupported(f"this {verb} faces of {len(bodies)} bodies, and {command} takes one")
     (body,) = bodies
     name = ctx.body_names.get(body)
     if name is None:
@@ -134,15 +134,63 @@ def _offset_resolved(feature: Feature, ctx: Context) -> list[str]:
     points = []
     for wanted in motion.face_surfaces:
         found = [f for f in faces if _same_surface(wanted, f, placement)]
+        inside = wanted.get("inside") if wanted.get("kind") == "plane" else None
+        if inside is not None and found:
+            points.append(_placed(inside, placement))
+            continue
         if len(found) != 1:
             raise Unsupported(
-                f"the {wanted['kind']} this offset moves is the surface of {len(found)} faces of {name}"
+                f"the {wanted['kind']} this {verb} is the surface of {len(found)} faces of {name}"
             )
         points.append(list(found[0]["point"]))
+    return name, points, len(faces)
+
+
+def _placed(point, placement) -> list[float]:
+    if placement is None:
+        return [float(c) for c in point]
+    return [sum(placement[i][k] * point[k] for k in range(3)) + placement[i][3] for i in range(3)]
+
+
+def _offset_resolved(feature: Feature, ctx: Context) -> list[str]:
+    """Offset the faces the file names (`_found`) with `solid.offset_face`.
+
+    Fusion and SolidCraft 0.75.0 both run a positive distance along the face's outward normal (read
+    on a public design: a concave sphere of 1.75 mm offset -0.3 comes out at 2.05).
+    """
+    motion = feature.face_motion
+    name, points, _count = _found(feature, ctx, "offset moves", "solid.offset_face")
     distance = named_length(ctx, motion.distance_param, motion.distance_mm) or f"{motion.distance_mm} mm"
     params = {"faces": points, "distance": distance, "body": name, "name": feature.name}
     warnings: list[str] = []
     out = ctx.engine.execute("solid.offset_face", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
+
+
+@register("SurfaceDeleteFace")
+@definition("delete_faces")
+def map_delete_faces(feature: Feature, ctx: Context) -> list[str]:
+    """Delete Face: the faces the file names (`_found`), healed or left open as it says.
+
+    Fusion's `SurfaceDeleteFace` leaves the gap open (`heal: open`) and the rest a surface body;
+    `face.delete` does the same with `heal: false`.
+    """
+    motion = feature.face_motion
+    if motion is None or not motion.faces or len(motion.face_surfaces) != len(motion.faces):
+        raise Unsupported("the file does not resolve the faces this deletes in its input state")
+    name, points, count = _found(feature, ctx, "deletes", "face.delete")
+    warnings: list[str] = []
+    if len(points) >= count:
+        # Every face the body has left: Fusion lets that go and the body is gone; SolidCraft 0.75.0
+        # refuses it ("to remove the body, select the body itself"), so the body is removed. Read on
+        # a public design whose two sheet bodies lose their last walls this way.
+        ctx.engine.execute("solid.remove", {"bodies": [name], "name": feature.name})
+        for body in feature.outputs:
+            ctx.body_names.pop(body, None)
+        return warnings
+    params = {"faces": points, "body": name, "heal": motion.heal, "name": feature.name}
+    out = ctx.engine.execute("face.delete", params)
     name_outputs(feature, ctx, out, warnings)
     return warnings
 

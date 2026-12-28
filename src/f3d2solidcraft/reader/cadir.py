@@ -442,6 +442,7 @@ def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotio
             for s in operand.get("surfaces") or []
         ),
         face_bodies=tuple(str(b or "") for b in operand.get("bodies") or []),
+        heal=defn.get("heal") != "open",
     )
 
 
@@ -625,6 +626,13 @@ def _extrude(
         face_normals=tuple(_vec3(h.get("normal")) for h in held),
         face_bodies=tuple(str(h.get("body") or "") for h in held),
         selection_count=_selection_count(value, groups),
+        sheet=defn.get("body") == "sheet",
+        target_bodies=tuple(str(b) for b in defn.get("targets") or [] if isinstance(b, str)),
+        curve_groups=tuple(
+            tuple(str(c) for c in group if isinstance(c, str))
+            for group in value.get("groups") or []
+            if isinstance(group, list)
+        ),
     )
 
 
@@ -1101,7 +1109,7 @@ def parse_records(data: dict) -> CadirParts:
                         state_bodies.get(str(f.get("id") or "")),
                         state_faces.get(str(f.get("id") or "")),
                     )
-                    if kind == "move_face"
+                    if kind in ("move_face", "delete_faces")
                     else None
                 ),
                 edge_op=_edge_op(defn, edge_points),

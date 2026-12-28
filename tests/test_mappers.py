@@ -122,13 +122,17 @@ def test_reversed_extrude_with_negative_parameter(ctx):
     IR 10 read it as a region extrude and the mapper built a solid between z = -15 and 0. CADIR 11
     says what it is: a sheet body from picked curves beside the region, which the reader keeps
     `native`. So it is refused rather than built as a solid Fusion does not have.
+
+    Since lot 3 it is read as the surface extrude it is (`test_surface_extrude`), so with no sketch
+    rebuilt in this context the refusal is the sketch.
     """
     add_parameters(ctx)
     extrude5 = next(f for f in ctx.design.features if f.name == "Extrude5")
     assert extrude5.extrude.reversed is True
     assert extrude5.extrude.distance_param == "d19"
     assert extrude5.extrude.length_mm == pytest.approx(15.0)
-    with pytest.raises(Unsupported, match="profile kind native"):
+    assert extrude5.extrude.sheet is True
+    with pytest.raises(Unsupported, match="its sketch was not rebuilt"):
         MAPPERS["Extrude"](extrude5, ctx)
 
 

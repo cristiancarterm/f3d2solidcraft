@@ -1138,3 +1138,81 @@ def test_offset_faces_carry_the_surface_of_each_face_in_its_input_state_and_the_
     assert (motion.distance_mm, motion.distance_param) == (-0.3, "d8")
     assert motion.face_surfaces == ({"kind": "sphere", "center": (0.0, 0.0, 7.0), "radius": 2.0},)
     assert motion.face_bodies == ("f3d:brep:entity#1",)
+
+
+def test_a_surface_extrude_reads_the_curves_it_sweeps_from_its_entity_picks_and_its_regions():
+    # A sheet extrude picks curves (`sketch_entity`), and may pick a region too. Fusion makes a body
+    # of the curves it picks and one of each region (read on a public design: one extrude, two
+    # sheet bodies with the same four walls, each later cut by its own Delete Face).
+    entity_picks = [{"target": {"kind": "sketch_entity", "value": eid(local)}} for local in ("c1:0", "c2:0")]
+    ring = [use(local) for local, _a, _b in SQUARE]
+    body = extrude([*entity_picks, region(ring)])
+    body["output"] = {"body": {"kind": "sheet"}, "boolean": {"kind": "new_body"}}
+    doc = document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", body)])
+    ex = parse_cadir(doc).features[1].extrude
+    assert ex.sheet is True and ex.profile_kind == "sketch_curves" and ex.sketch == SKETCH
+    assert ex.curve_groups == ((eid("c1:0"), eid("c2:0")), tuple(eid(local) for local, _a, _b in SQUARE))
+    # a solid extrude of the same picks is not one
+    body["output"] = {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}}
+    assert parse_cadir(doc).features[1].extrude.sheet is False
+
+
+def test_delete_faces_carry_each_face_surface_with_a_point_inside_a_plane_and_whether_to_heal():
+    geometry = _face_geometry()
+    geometry["surfaces"] = [
+        {
+            "id": "p",
+            "geometry": {
+                "kind": "solved",
+                "value": {
+                    "kind": "plane",
+                    "origin": _xyz(0, 0, 3),
+                    "normal": _xyz(0, 0, 1),
+                    "u_axis": _xyz(1, 0, 0),
+                },
+            },
+        }
+    ]
+    delete = {"faces": picked("face", "f9"), "heal": {"kind": "open"}}
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("SurfaceDeleteFace", 1, 95), "SurfaceDeleteFace1", "delete_faces", delete),
+        ],
+        geometry=geometry,
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    deleted = parse_cadir(doc).features[1]
+    assert deleted.definition_kind == "delete_faces"
+    motion = deleted.face_motion
+    assert (motion.kind, motion.heal, motion.faces) == ("delete", False, ("f9",))
+    ((surface,),) = [motion.face_surfaces]
+    assert (surface["kind"], surface["normal"]) == ("plane", (0.0, 0.0, 1.0))
+    inside = surface["inside"]
+    assert inside[2] == pytest.approx(3.0) and 0 < inside[0] < 10 and 0 < inside[1] < 10
+
+
+def test_a_join_reads_every_body_it_targets():
+    # A join may target several bodies, which it merges into one: the file resolves each.
+    targets = {
+        "at": {"kind": "input"},
+        "picks": {
+            "kind": "named",
+            "value": [
+                {
+                    "target": {"kind": "native", "value": {}},
+                    "resolved": [{"kind": "body", "value": f"f3d:brep:entity#{n}"}],
+                }
+                for n in (1, 2)
+            ],
+        },
+    }
+    join = {"kind": "apply", "op": {"kind": "join"}, "targets": targets}
+    ex = (
+        parse_cadir(document([feature(EXTRUDE_F, "Extrude1", "extrude", extrude([], boolean=join))]))
+        .features[0]
+        .extrude
+    )
+    assert ex.target_bodies == ("f3d:brep:entity#1", "f3d:brep:entity#2")

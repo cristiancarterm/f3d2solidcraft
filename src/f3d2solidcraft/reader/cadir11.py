@@ -709,14 +709,49 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict
         # 11 calls it the origin of the span): a dimension, so a parameter can drive it.
         name, negated = values.parameter(ov)
         start.update(length=values.number(ov), parameter=name, negated=negated)
+    body = _tagged(_dict(v.get("output")).get("body"))[0]
+    boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
+    targets = (_resolved(_dict(bv).get("targets"), "body") or []) if boolean == "apply" else []
     return {
         "definition": "extrude",
-        "profile": _profile(v.get("profile"), entities, loops, before),
+        "body": body or "solid",
+        "profile": _sheet_profile(v.get("profile"), entities)
+        if body == "sheet"
+        else _profile(v.get("profile"), entities, loops, before),
         "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
         "extent": extent,
         "start": start,
         "op": op,
+        "targets": targets,
     }
+
+
+def _sheet_profile(profile: object, entities: dict[str, dict]) -> dict:
+    """A surface extrude's picks as groups of curves to sweep: `sketch_curves`, or `native`.
+
+    It picks curves (`sketch_entity`) and may pick regions too, whose rings are curves of the same
+    sketch. Fusion makes one body of the curves it picks and one of each region: read on a public
+    design, an extrude of four lines and the region they close declares two sheet bodies, the same
+    four walls each, and a later Delete Face cuts each of them.
+    """
+    kind, value = _tagged(_dict(profile).get("picks"))
+    picked: list[str] = []
+    groups: list[list[str]] = []
+    for pick in _list(value) if kind == "named" else []:
+        target, ident = _tagged(_dict(pick).get("target"))
+        if target == "sketch_entity" and isinstance(ident, str):
+            picked.append(ident)
+        elif target == "sketch_region":
+            ring = _dict(_dict(ident).get("region"))
+            uses = [*_list(ring.get("outer")), *(u for h in _list(ring.get("holes")) for u in _list(h))]
+            groups.append([e for u in uses if isinstance(e := _dict(u).get("entity"), str)])
+        else:
+            return {"kind": "native", "value": {"picks": []}}
+    groups = [g for g in (picked, *groups) if g]
+    sketches = {_dict(entities.get(c)).get("sketch") for g in groups for c in g}
+    if not groups or len(sketches) != 1 or not isinstance(next(iter(sketches)), str):
+        return {"kind": "native", "value": {"picks": []}}
+    return {"kind": "sketch_curves", "value": {"sketch": next(iter(sketches)), "groups": groups}}
 
 
 def _seeds(selection: object) -> tuple[str, list[dict]]:
@@ -1246,6 +1281,23 @@ def _offset(v: dict, values: _Values, before: dict) -> dict:
     }
 
 
+def _delete_faces(v: dict, before: dict) -> dict:
+    """A Delete Face as a motion of kind `delete`: its faces read as an offset's are, and `heal`."""
+    deleted = _resolved(v.get("faces"), "face") or []
+    held = [f for f in deleted if f in before["faces"]]
+    return {
+        "definition": "delete_faces",
+        "motion": {"kind": "delete"},
+        "faces": {
+            "kind": _tagged(_dict(v.get("faces")).get("picks"))[0] or "unknown",
+            "faces": deleted,
+            "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(deleted) else [],
+            "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(deleted) else [],
+        },
+        "heal": _tagged(v.get("heal"))[0] or "",
+    }
+
+
 def _surface_of(state: dict, face: str) -> dict:
     """The surface a face lies on, as the fields that identify it: a plane's point and normal, a
     cylinder's axis and radius, a sphere's centre and radius; only the kind for any other."""
@@ -1255,7 +1307,10 @@ def _surface_of(state: dict, face: str) -> dict:
     )
     surface = _dict(surface)
     if kind == "plane":
-        return {"kind": kind, "origin": _vec(surface.get("origin")), "normal": _vec(surface.get("normal"))}
+        plane = {"kind": kind, "origin": _vec(surface.get("origin")), "normal": _vec(surface.get("normal"))}
+        # A plane holds any number of faces: a point inside this one, from its own boundary.
+        drawn = _face_profile(state, face)
+        return {**plane, "inside": drawn["point"]} if drawn is not None else plane
     if kind == "cylinder":
         fields = {"origin": _vec(surface.get("origin")), "axis": _vec(surface.get("axis"))}
         return {"kind": kind, **fields, "radius": _number(surface.get("radius"))}
@@ -1313,6 +1368,8 @@ def _definition(
         return _shell(fid, v, values, topologies, before)
     if kind == "offset":
         return _offset(v, values, before)
+    if kind == "delete_faces":
+        return _delete_faces(v, before)
     if kind == "delete_bodies":
         return _delete_bodies(v)
     # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the

@@ -91,7 +91,7 @@ def test_bodies_that_cannot_be_told_apart_stay_visible_and_say_so(sample_f3d, to
     # CADIR 11 (cadmpeg 0.7): the finished sample is one imported solid and two hidden wires, which
     # the STEP does not carry; the two hidden solids IR 10 rebuilt here were consumed by a join.
     assert hidden == set(), hidden
-    assert shown == {"cadmpeg_model"}, shown
+    assert shown == {"Body1"}, shown  # the replay's own since lot 3
     # its sketches are told apart with no pairing at all — the replay built them — so the six of
     # eight this file hides are hidden even where its bodies cannot be
     # (12 hidden since lot 3: the engine's own sketch of each of the four extrudes from a face)

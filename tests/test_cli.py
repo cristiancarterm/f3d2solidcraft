@@ -48,8 +48,10 @@ def test_convert_writes_design_and_report(sample_f3d, tools, tmp_path):
     # back and took the bodies with it; 0.6.8 types it `sketch_regions` with a trimmed region, which
     # the mapper measures and rebuilds — so the rebuild check is exercised now and runs on the
     # parameter `fusion_d11` without error (spec section 95).
-    assert report["bodies"] == {"native": 0, "imported": 1}
-    assert report["verification"]["rebuild_parameter"] is None
+    # Lot 3: the one finished body is the replay's own lot 3 (surface extrude, Delete Face, joins onto every target the file names), and the
+    # rebuild check runs on `fusion_d5`.
+    assert report["bodies"] == {"native": 1, "imported": 0}
+    assert report["verification"]["rebuild_parameter"] == "fusion_d5"
     assert report["verification"]["rebuild_error"] is None
     # What the run spent of the oracle travels with the counts, and a run that crossed the clock
     # ceiling would say so here instead of in nobody's notes (§131). Under CADIR 11 this sample asks
@@ -171,8 +173,8 @@ def test_convert_saves_to_a_network_unc_path(sample_f3d, tools, tmp_path, unc):
 def test_convert_summary_says_where_bodies_come_from(sample_f3d, tools, tmp_path, capsys):
     assert main(["convert", str(sample_f3d), "-o", str(tmp_path / "box.solidcraft")]) == 0
     text = capsys.readouterr().out
-    assert "  bodies: 0 native, 1 imported" in text  # its one body is imported (CADIR 11)
-    assert "  rebuild: not exercised" in text
+    assert "  bodies: 1 native, 0 imported" in text  # its one body is the replay's own (lot 3)
+    assert "  rebuild: fusion_d5 ok" in text
     assert "  verified: yes" in text
 
 

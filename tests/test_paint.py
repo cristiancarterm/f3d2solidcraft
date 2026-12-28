@@ -45,14 +45,16 @@ def _looks(tools, path: Path) -> dict[str, tuple[str | None, str | None]]:
 
 
 def test_the_rebuilt_bodies_of_the_sample_carry_their_fusion_colour(sample_f3d, tools, tmp_path):
-    """The sample's one body is imported and keeps the STEP's paint, which is not one of the chain's
-    steps. CADIR 11 shows the two bodies IR 10 rebuilt natively (and painted with their binding's
-    colour) consumed by a later join, so no public file has a native body to paint any more."""
+    """The sample's one body is the replay's own since lot 3 and carries its binding's colour.
+
+    Under CADIR 11 before lot 3 it was imported and kept the STEP's paint, which is not one of the
+    chain's steps."""
     out, report_path = tmp_path / "box.solidcraft", tmp_path / "box.report.json"
     assert main(["convert", str(sample_f3d), "-o", str(out), "--report", str(report_path)]) == 0
     report = json.loads(report_path.read_text())
-    assert report["bodies"] == {"native": 0, "imported": 1}
-    assert sorted(_looks(tools, out).values(), key=str) == [(None, None)]
+    # Lot 3: the body is the replay's own again, and painted with its binding's colour.
+    assert report["bodies"] == {"native": 1, "imported": 0}
+    assert sorted(_looks(tools, out).values(), key=str) == [("body", "#a0a0a0")]
 
 
 @pytest.fixture(scope="module")

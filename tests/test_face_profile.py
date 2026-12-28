@@ -63,3 +63,32 @@ def test_the_face_is_picked_by_a_point_inside_it_and_extruded_its_outward_way():
 def test_faces_the_reader_could_not_draw_are_refused():
     with pytest.raises(Unsupported, match="could not draw"):
         _run(_Engine(), face_points=(), face_normals=(), face_bodies=())
+
+
+def test_a_join_onto_several_bodies_names_each_target_the_file_resolves():
+    from f3d2solidcraft.mappers.extrude import join_targets
+
+    feature = Feature(
+        ordinal=3,
+        name="Extrude6",
+        tag="Extrude",
+        definition_kind="extrude",
+        suppressed=False,
+        outputs=("b1",),
+        extrude=Extrude(
+            profile_kind="sketch_profiles",
+            sketch="s",
+            profiles=(0,),
+            op="join",
+            reversed=False,
+            extent_kind="one_sided",
+            length_mm=1.0,
+            target_bodies=("b1", "b2", "b3"),
+        ),
+    )
+    design = Design(source="", parameters=[], sketches={}, features=[feature], bodies=[])
+    ctx = Context(None, design, {}, {}, {}, {"b1": "Body1", "b2": "Body2", "b3": "Body3"}, {})
+    assert join_targets(ctx, feature) == ["Body1", "Body2", "Body3"]
+    ctx.body_names.pop("b3")
+    with pytest.raises(Unsupported, match="1 of the 3 bodies it joins"):
+        join_targets(ctx, feature)
