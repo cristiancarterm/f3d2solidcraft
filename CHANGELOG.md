@@ -8,9 +8,12 @@
   data, never as text, and runs commands through the tools 0.75 lists (`call_command`, `edit.undo`,
   `file.new`, `file.save`, `doc.open`) instead of the unlisted `execute`, `undo`, `new_design`, `save` and
   `open`. Headless also means a conversion never drives a SolidCraft window that is open.
-- cadmpeg stays on 0.6: 0.7 writes its dump in IR 11, which moved sketches, features and parameters to a new
-  section, and read as before it gave a design with nothing in it. Such a dump is now refused with a message
-  instead.
+- Requires cadmpeg 0.7.18 or newer, and reads its dump in CADIR 11, which moved features, sketches and
+  parameters to a `design` section and the B-rep to `geometry`. A translation layer turns it into the records
+  the converter already reads; a dump in IR 10 (cadmpeg 0.6) is refused with a message. CADIR 11 states some
+  facts IR 10 did not, and the reader keeps them: an extrude's profile regions with the curves that bound
+  them, the edges of a fillet or a chamfer with a point on each, user parameters. Feature names are the ones
+  Fusion stores (`Extrude1`).
 
 ## 0.4.2
 

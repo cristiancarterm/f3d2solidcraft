@@ -40,8 +40,8 @@ y su motivo.
   `solidcraft-cli`: en macOS está dentro de la aplicación
   (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`); en Linux viene en el archivo comprimido de la
   versión, dentro de `bin/`.
-- [cadmpeg](https://github.com/cadmpeg/cadmpeg/releases) **0.6.11** o una 0.6 más reciente, que lee el archivo de
-  Fusion; la 0.7 escribe un formato que esta versión aún no lee. Hay binarios listos en su página de versiones, o puedes usar `cargo install cadmpeg --version 0.6.11 --locked`.
+- [cadmpeg](https://github.com/cadmpeg/cadmpeg/releases) **0.7.18** o una 0.7 más reciente, que lee el archivo de
+  Fusion; la 0.6 escribe un formato anterior (IR 10) que esta versión ya no lee. Hay binarios listos en su página de versiones, o puedes usar `cargo install cadmpeg --version 0.7.18 --locked`.
 
 Los dos se buscan en tu `PATH`, en `~/.local/bin/solidcraft-cli` y `~/.cargo/bin/cadmpeg`, o donde indiquen
 `F3D2SC_SOLIDCRAFT_CLI` y `F3D2SC_CADMPEG`. Si falta alguno, el error indica dónde lo buscó.

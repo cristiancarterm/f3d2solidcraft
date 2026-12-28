@@ -23,7 +23,7 @@ jobs:
         python: ["3.13", "3.14"]
     env:
       SOLIDCRAFT: "0.75.0"
-      CADMPEG: "0.6.11"
+      CADMPEG: "0.7.18"
       SAMPLE_URL: https://github.com/user-attachments/files/33617507/test.weird.box_f3d.zip
     defaults:
       run:

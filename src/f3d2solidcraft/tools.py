@@ -17,7 +17,7 @@ from pathlib import Path
 # against an engine older than the one the measurements were taken on, and installing a known one in
 # CI, where the workflow names these same numbers — a floor still does.
 SOLIDCRAFT_VERSION = "0.75.0"
-CADMPEG_VERSION = "0.6.11"
+CADMPEG_VERSION = "0.7.18"
 
 # The engine the suite's measurements were taken on — not a floor, an exact version, and used by the
 # tests only. The floors above are what the converter accepts; this is what the tests' numbers mean.
