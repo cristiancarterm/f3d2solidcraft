@@ -1,3 +1,4 @@
+import dataclasses
 import math
 
 import pytest
@@ -11,7 +12,7 @@ from f3d2solidcraft.geometry import (
     profile_area,
     profile_polygon,
 )
-from f3d2solidcraft.model import Frame
+from f3d2solidcraft.model import Frame, ProfileEdge
 
 
 def test_plane_spec_completes_a_right_handed_frame():
@@ -25,8 +26,20 @@ def test_point_in_polygon():
     assert not point_in_polygon((15.0, 5.0), square)
 
 
-def test_interior_point_avoids_the_circles_of_the_real_sample(design):
+def _first_sketch_with_its_loops(design):
+    """The sample's first sketch, with the loops IR 10 listed for it: its two circles, then the upper
+    rectangle. CADIR 11 lists no loops of a sketch (only the regions a feature picks), so they are
+    named here from the sketch's own curves, by where they lie."""
     sketch = design.sketches[design.features[0].sketch]
+    curves = [e for e in sketch.entities if e.kind != "point"]
+    circles = sorted((e for e in curves if e.kind == "circle"), key=lambda e: e.geometry["center"]["u"])
+    upper = [e for e in curves if e.kind == "line" and e.geometry["start"]["v"] > 0]
+    loops = [(ProfileEdge(c.id, False),) for c in circles] + [tuple(ProfileEdge(e.id, False) for e in upper)]
+    return dataclasses.replace(sketch, profiles=tuple(loops))
+
+
+def test_interior_point_avoids_the_circles_of_the_real_sample(design):
+    sketch = _first_sketch_with_its_loops(design)
     loops = [profile_polygon(sketch, i) for i in range(len(sketch.profiles))]
     pt = interior_point(loops[2], [loops[0], loops[1]])
     assert pt is not None
@@ -36,7 +49,7 @@ def test_interior_point_avoids_the_circles_of_the_real_sample(design):
 
 
 def test_profile_polygon_of_a_circle_has_its_radius(design):
-    sketch = design.sketches[design.features[0].sketch]
+    sketch = _first_sketch_with_its_loops(design)
     ring = profile_polygon(sketch, 0)
     assert all(math.dist(p, (-50.0, 0.0)) == pytest.approx(25.0) for p in ring)
 
@@ -87,7 +100,7 @@ def test_profile_area_does_not_take_off_a_loop_that_only_overlaps():
 
 
 def test_profile_area_of_a_polygonized_circle_is_within_a_percent_of_the_circle(design):
-    sketch = design.sketches[design.features[0].sketch]
+    sketch = _first_sketch_with_its_loops(design)
     loops = [profile_polygon(sketch, i) for i in range(len(sketch.profiles))]
     assert profile_area(loops, 0, ()) == pytest.approx(math.pi * 25.0**2, rel=0.01)
 
