@@ -864,8 +864,22 @@ def _pattern(v: dict) -> dict:
     return {
         "definition": "pattern",
         "seeds": [seed],
-        "pattern": {"form": layout or "unknown", "kind": "resolved" if resolved else "unresolved"},
+        "pattern": {
+            "form": layout or "unknown",
+            "kind": "resolved" if resolved else "unresolved",
+            **_mirror_plane(layout, lv),
+            "join": seeds.get("join") is True,
+        },
     }
+
+
+def _mirror_plane(layout: object, value: object) -> dict:
+    """A mirror's resolved plane as a point and a normal, or nothing for any other layout."""
+    plane = _dict(_dict(_dict(value).get("plane")).get("resolved"))
+    origin, normal = _vec(plane.get("origin")), _vec(plane.get("normal"))
+    if layout != "mirror" or origin is None or normal is None:
+        return {}
+    return {"origin": list(origin), "normal": list(normal)}
 
 
 def _stored(v: dict, meshes: dict[str, dict]) -> dict:

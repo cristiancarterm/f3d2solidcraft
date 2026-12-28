@@ -309,6 +309,11 @@ class Pattern:
     pattern_kind: str  # resolved | unresolved: whether the file states the pattern's own geometry
     seed_kind: str  # bodies | features | faces — what the seeds are
     seed_bodies: tuple[str, ...]  # the body ids the file resolves for the seed, if any
+    # A mirror's plane as CADIR 11 resolves it, in the feature's component coordinates, and whether
+    # the mirrored bodies join their seeds.
+    mirror_origin: Vec3 | None = None
+    mirror_normal: Vec3 | None = None
+    join: bool = False
 
 
 @dataclass(frozen=True)

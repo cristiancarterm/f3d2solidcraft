@@ -477,6 +477,9 @@ def _pattern(defn: dict) -> Pattern:
         pattern_kind=str(pattern.get("kind") or "unknown"),
         seed_kind=str(first.get("kind") or "unknown"),
         seed_bodies=tuple(str(b) for b in bodies if isinstance(b, str)),
+        mirror_origin=_vec3(pattern.get("origin")),
+        mirror_normal=_vec3(pattern.get("normal")),
+        join=pattern.get("join") is True,
     )
 
 

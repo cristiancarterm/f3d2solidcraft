@@ -961,6 +961,11 @@ def test_a_mirror_reads_its_seed_bodies_and_its_resolved_plane():
     pattern = pattern.features[0].pattern
     assert (pattern.form, pattern.pattern_kind) == ("mirror", "resolved")
     assert (pattern.seed_kind, pattern.seed_bodies) == ("bodies", ("f3d:brep:entity#4",))
+    assert (pattern.mirror_origin, pattern.mirror_normal, pattern.join) == (
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        False,
+    )
 
 
 def test_offset_faces_and_delete_bodies():

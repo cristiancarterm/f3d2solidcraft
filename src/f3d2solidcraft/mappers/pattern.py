@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.outputs import name_outputs
 from f3d2solidcraft.model import Feature
 
 
 @register("Mirror")
 @definition("pattern")
 def map_pattern(feature: Feature, ctx: Context) -> list[str]:
-    """Refuse a pattern by the half of it the file does not state, and say which half that is.
+    """Build a mirror of bodies about the plane CADIR 11 resolves; refuse any other pattern by what is missing.
+
+    Since lot 3 a mirror whose seed bodies were rebuilt and whose plane is resolved is built (`_mirror`):
+    all three of `Caja parametrica v2` are. What follows is the history of the refusals.
 
     The corpus holds one — `Caja parametrica v2`'s `Mirror 4`, ordinal 33 — and it is the clearest
     *half* recipe in the file. The seed is `resolved` and names a body id; the pattern itself comes
@@ -59,10 +63,41 @@ def map_pattern(feature: Feature, ctx: Context) -> list[str]:
             f"the {len(missing)} seed body(ies) of this {pattern.form} pattern were not rebuilt, so "
             "there is nothing here to pattern"
         )
-    # Nothing in the corpus reaches here: the one pattern it holds is refused by its own `pattern`
-    # field above. A `resolved` pattern is where the geometry to build would be read from, and it is
-    # deliberately not written blind — there is no case to measure it against (spec section 116).
+    if pattern.form == "mirror" and pattern.mirror_origin is not None and pattern.mirror_normal is not None:
+        return _mirror(feature, ctx)
+    # A rectangular, circular or path pattern of bodies has no case to measure it against yet.
     raise Unsupported(
         f"this {pattern.form} pattern resolves its seed and its pattern, which no case in the "
         "corpus does, so the geometry to build it from has never been read"
     )
+
+
+def _mirror(feature: Feature, ctx: Context) -> list[str]:
+    """Mirror the seed bodies about the plane CADIR 11 resolves, joined to them or not.
+
+    The plane is stated in the coordinates of the component the seed belongs to (a public design
+    mirrors about that component's own YZ plane), so it is carried to the world by the placement the
+    replay applied to that component; before the timeline's first assembly feature none is applied
+    and it is used as it is.
+    """
+    from f3d2solidcraft.mappers.components import holder_of, world_transform
+
+    pattern = feature.pattern
+    holders = {holder_of(ctx, b) for b in pattern.seed_bodies}
+    if len(holders) != 1:
+        raise Unsupported(f"the seeds of this mirror belong to {len(holders)} components, each its own plane")
+    placement = world_transform(ctx, next(iter(holders)) or "")
+    origin, normal = list(pattern.mirror_origin), list(pattern.mirror_normal)
+    if placement is not None:
+        origin = [sum(placement[i][k] * origin[k] for k in range(3)) + placement[i][3] for i in range(3)]
+        normal = [sum(placement[i][k] * normal[k] for k in range(3)) for i in range(3)]
+    params = {
+        "bodies": [ctx.body_names[b] for b in pattern.seed_bodies],
+        "plane": {"origin": origin, "normal": normal},
+        "combine": pattern.join,
+        "name": feature.name,
+    }
+    warnings: list[str] = []
+    out = ctx.engine.execute("solid.mirror", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
