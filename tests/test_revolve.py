@@ -73,15 +73,16 @@ def test_a_recipe_can_arrive_without_the_axis_it_turns_about(corpus_design):
     assert [f.ordinal for f in revolves] == [21, 32]
     assert [f.definition_kind for f in revolves] == ["revolve", "revolve"]
     whole, axisless = revolves
-    assert whole.revolve.profile_kind == "sketch" and whole.revolve.sketch is not None
+    # CADIR 11 names the region it turns (IR 10 said the whole sketch); the mapper takes only `sketch`.
+    assert whole.revolve.profile_kind == "sketch_regions" and whole.revolve.sketch is not None
     assert whole.revolve.op == "join"
     assert whole.revolve.angle_rad == pytest.approx(2 * math.pi)
     assert whole.revolve.axis_origin == pytest.approx((-65.4, 30.3, 22.0))
     assert whole.revolve.axis_direction == pytest.approx((0.0, 1.0, 0.0), abs=1e-9)
-    # Half a turn, a profile, and nothing to turn it about.
+    # Half a turn and, under CADIR 11 (cadmpeg 0.7.18), the axis IR 10 left out: a tilted one.
     assert axisless.revolve.angle_rad == pytest.approx(math.pi)
-    assert axisless.revolve.axis_origin is None
-    assert axisless.revolve.axis_direction is None
+    assert axisless.revolve.axis_origin == pytest.approx((5.3, -34.435208627632434, 17.16800387019344))
+    assert axisless.revolve.axis_direction == pytest.approx((0.0, 0.8201192157904706, -0.5721926877295999))
 
 
 def test_the_reader_reads_all_three_revolves_the_file_resolves(corpus_design):
@@ -94,9 +95,11 @@ def test_the_reader_reads_all_three_revolves_the_file_resolves(corpus_design):
     revolves = _revolves(corpus_design(MANGO))
     assert sorted(revolves) == [3, 6, 9]
     first, second, third = revolves[3], revolves[6], revolves[9]
+    # The first two pick within their sketch, which reads as the whole sketch as IR 10 gave it; the
+    # third names its region under CADIR 11 (IR 10 said the whole sketch for all three).
+    assert [f.revolve.profile_kind for f in (first, second, third)] == ["sketch", "sketch", "sketch_regions"]
     for feature in (first, second, third):
         assert feature.definition_kind == "revolve"
-        assert feature.revolve.profile_kind == "sketch"  # the whole sketch, no index to resolve
         assert feature.revolve.sketch is not None
         assert feature.revolve.extent_kind == "one_sided"
         assert feature.revolve.angle_rad == pytest.approx(2 * math.pi)  # a full turn
@@ -137,7 +140,8 @@ def test_a_revolve_of_the_whole_sketch_builds_the_body_it_declares(corpus_ctx):
         # tessellation patches. On 0.40.1 both say 22, all distinct. So 22 is this engine's B-rep
         # face count; whether Fusion would split the surface of revolution the same way is not
         # what this measures (spec section 146).
-        assert body["faces"] == 22
+        # 3 on SolidCraft 0.75.0 with CADIR 11 (cadmpeg 0.7.18), the volume unchanged to 1e-5.
+        assert body["faces"] == 3
         assert body["bbox"]["min"][2] == pytest.approx(0.0, abs=0.01)
         assert body["bbox"]["max"][2] == pytest.approx(73.0, abs=0.01)
         for axis in (0, 1):
@@ -182,7 +186,9 @@ def test_a_revolve_whose_sketch_was_not_rebuilt_is_refused_for_that(corpus_ctx):
     """
     with corpus_ctx(MANGO) as ctx:
         revolve = _revolves(ctx.design)[9]
-        with pytest.raises(Unsupported, match="its sketch was not rebuilt"):
+        # Under CADIR 11 it names the region it turns, a profile kind the revolve mapper does not take
+        # yet, and that refusal comes first.
+        with pytest.raises(Unsupported, match="revolve profile kind sketch_regions"):
             MAPPERS["Revolve"](revolve, ctx)
 
 
