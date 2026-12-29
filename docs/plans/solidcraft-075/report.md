@@ -105,6 +105,16 @@ matches body count, volume, bbox and faces, except 3 whose difference comes from
   catalogue thread on a shaft Fusion resizes), a Schrader thread the catalogue lacks and whose custom
   form does not fit the file's hole, a draft SMLib refuses on the file's own input state, a shell
   the engine cannot prove a cavity for, a fillet on thread faces split differently from Fusion's.
+- Alternative routes checked for the (c) threads and draft: `solid.thread` sets a modelled thread's
+  face to the thread's size only by narrowing a hole or thinning a shaft (its own doc: "a 12 mm hole
+  threaded M12 is narrowed"); Fusion also grows them, so a thread whose face Fusion grows has no
+  equivalent command. The pipe-thread class on a hole, dropped, gives a minor radius 0.16 mm off
+  Fusion's. The refused draft is one face and is refused alone as well.
+- cadmpeg main: the causes of the (a) roots are traced in the decoder (frame layouts, a prologue
+  form, T-spline joins and a face in another component are open items there; a second side left
+  unread and an in-sketch profile are feasible decoder changes). The build of cadmpeg main runs out
+  of the Docker VM's memory on this Mac; it is handed to a script the owner runs as the limited
+  account, so the bench on cadmpeg main and on the open upstream f3d PRs is still to run.
 - The region cap for inferring an opaque profile (29) is the converter's own, measured (spec
   sections 131, 152), now `convert --max-regions`; raised on the one design it stops, the search
   then fails on the engine's boolean of the original (c).
