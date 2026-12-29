@@ -695,6 +695,34 @@ def _trimmed_picks(
     return picks, warnings
 
 
+def _named_by_entities(ctx: Context, ex, profiles: list[dict], picks: list[int]) -> bool:
+    """Whether the file names each picked region by whole boundary entities that are its curves.
+
+    CADIR 11 lists, for a region an extrude picks, the entities of its outer ring and of its holes.
+    When those map to exactly the curves and holes of the engine regions picked, one for one, the
+    regions are the file's own and not the reading of an index. A fragment of an entity names part
+    of a curve, which a curve id cannot check: not counted.
+    """
+    rings = [ring for pick in ex.region_picks for ring in (pick.outer, *pick.holes)]
+    if not ex.region_picks or len(picks) != len(ex.region_picks):
+        return False
+    if any(use.fragment_index is not None for ring in rings for use in ring):
+        return False
+
+    def curves(ring) -> frozenset[str]:
+        return frozenset(c for use in ring for c in ctx.curve_ids.get(use.entity, ()))
+
+    named = {(curves(p.outer), frozenset(curves(h) for h in p.holes)) for p in ex.region_picks}
+    built = {
+        (
+            frozenset(profiles[i].get("curves") or ()),
+            frozenset(frozenset(h) for h in profiles[i].get("holes") or ()),
+        )
+        for i in picks
+    }
+    return all(outer for outer, _ in named) and named == built
+
+
 def declared_regions(
     ctx: Context, feature_kind: str, held, sketch, profiles: list[dict], warnings: list[str]
 ) -> tuple[list[int], list[str]]:
@@ -1619,6 +1647,8 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # would also swallow the reference. The trials need the same targets as the real extrude.
     targets_named = join_targets(ctx, feature)
     inferred = False
+    # The file named the regions by their own boundary entities and the engine's are exactly those.
+    named = False
     if ex.profile_kind == "sketch" and len(engine_profiles(ctx, sketch_name)) <= 1:
         # cadmpeg types some extrudes with the sketch itself as the profile: no index, no loop list.
         # Where the sketch holds a single region that is unambiguous — `solid.extrude` takes it as
@@ -1672,6 +1702,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
             # segments — so they are translated rather than guessed, by curve id either way.
             try:
                 picks, warnings = declared_regions(ctx, "extrude", ex, sketch, profiles, warnings)
+                named = _named_by_entities(ctx, ex, profiles, picks)
             except Unsupported as untranslatable:
                 # The declared loops do not come back together from the engine's regions. That is
                 # the same mismatch the index path hits — the engine decomposes the sketch
@@ -1774,7 +1805,12 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # `corpus-02` under cadmpeg 0.6.8, where `Extruir 12` arrives on the measured path and the
     # trigger ended it: "this new body overlaps Body1 by 2328.655 mm³" with no second answer to try,
     # which took `Extruir 15` and `Extruir 16` down behind it (spec section 95).
-    out, wrong = _extrude_checked(ctx, params, _OPERATIONS[ex.op], overlap=not inferred)
+    # Nor when the file named the regions by their boundary entities: the overlap is a trigger for
+    # an index that may resolve to the wrong region, and here there is no index. Read on a private
+    # design: a new body Fusion made overlapping an earlier one, its region named by its six edges,
+    # was sent to the measurement, which took two slivers beside it as well, and the state after it
+    # in the file has the one region's eight faces.
+    out, wrong = _extrude_checked(ctx, params, _OPERATIONS[ex.op], overlap=not inferred and not named)
     if wrong is None and reading is not None:
         wrong = _join_misplaced(ctx, targets_named[0], reading)
     if wrong is not None:

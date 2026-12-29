@@ -14,6 +14,7 @@ from f3d2solidcraft import cli as cli_module
 from f3d2solidcraft import engine as engine_module
 from f3d2solidcraft.cli import main
 from f3d2solidcraft.engine import Engine
+from f3d2solidcraft.mappers import extrude as extrude_module
 
 PACKAGES = Path(os.environ.get("F3D2SC_PACKAGES", "~/.f3d2solidcraft/corpus/propios-f3z")).expanduser()
 
@@ -32,6 +33,10 @@ def test_a_design_whose_bodies_cannot_be_measured_ends_in_a_refusal_and_not_a_lo
     """
     monkeypatch.setattr(engine_module, "BODY_TIMEOUT_SECONDS", 0.001)
     monkeypatch.setattr(cli_module, "_RETRIES", 2)
+    # What measures a body during this sample's replay is the overlap trigger after a new-body
+    # extrude. Its regions are named by their boundary entities, which turns that trigger off, so it
+    # is turned back on here: the loop under test is the one a measurement in the replay starts.
+    monkeypatch.setattr(extrude_module, "_named_by_entities", lambda *args: False)
     out = tmp_path / "box.solidcraft"
     # `main` reports an engine failure as an exit code and a line on stderr, as every other
     # unrecoverable one: what matters is that it ends, says why, and writes no half design.
