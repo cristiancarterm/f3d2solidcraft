@@ -29,7 +29,13 @@ import math
 import re
 from urllib.parse import unquote
 
-from f3d2solidcraft.geometry import UnsupportedGeometry, interior_point, nurbs_at, polygon_area
+from f3d2solidcraft.geometry import (
+    UnsupportedGeometry,
+    interior_point,
+    nurbs_at,
+    polygon_area,
+    segment_distance,
+)
 
 # The IR this translation reads: the one cadmpeg 0.7 writes. A string in the dump, "ir_version": "11".
 CADIR_VERSION = "11"
@@ -1256,31 +1262,38 @@ def _face_profile(state: dict, face: str) -> dict | None:
         return None
     origin, normal, u_axis = plane
     v_axis = _cross3(normal, u_axis)
+
+    def flat(q) -> tuple[float, float]:
+        return (
+            sum((p - o) * u for p, o, u in zip(q, origin, u_axis)),
+            sum((p - o) * v for p, o, v in zip(q, origin, v_axis)),
+        )
+
     rings = []
+    # How far the chords stray from the curves they stand for: each edge is also read halfway
+    # between its samples, and the point is kept twice that far from every chord.
+    stray = 0.0
     for loop in _list(_dict(_dict(state["faces"][face]).get("loops")).get("loops")):
         ring = []
         for c in _list(_dict(_dict(state["loops"].get(loop)).get("boundary")).get("coedges")):
             coedge = _dict(state["coedges"].get(c))
-            steps = [i / _EDGE_SAMPLES for i in range(_EDGE_SAMPLES)]
+            steps = [i / (2 * _EDGE_SAMPLES) for i in range(2 * _EDGE_SAMPLES + 1)]
             if coedge.get("sense") == "reversed":
                 steps = [1 - s for s in steps]
             points = _edge_points(state, coedge.get("edge"), steps)
             if points is None:
                 return None
-            ring += [
-                (
-                    sum((p - o) * u for p, o, u in zip(q, origin, u_axis)),
-                    sum((p - o) * v for p, o, v in zip(q, origin, v_axis)),
-                )
-                for q in points
-            ]
+            drawn = [flat(q) for q in points]
+            for a, mid, b in zip(drawn[0::2], drawn[1::2], drawn[2::2]):
+                stray = max(stray, segment_distance(mid, a, b))
+            ring += drawn[0:-1:2]
         if len(ring) < 3:
             return None
         rings.append(ring)
     if not rings:
         return None
     rings.sort(key=polygon_area, reverse=True)
-    inside = interior_point(rings[0], [], excluded=rings[1:])
+    inside = interior_point(rings[0], [], excluded=rings[1:], clearance=2 * stray)
     if inside is None:
         return None
     point = [o + inside[0] * u + inside[1] * v for o, u, v in zip(origin, u_axis, v_axis)]

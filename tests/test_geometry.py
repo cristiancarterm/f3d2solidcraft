@@ -168,3 +168,13 @@ def test_a_nurbs_curve_in_space_is_evaluated_at_the_parameters_asked():
     assert nurbs_at(1, [3.0, 3.0, 5.0, 5.0], [(0, 0, 0), (4, 0, 0)], [1, 1], [4.0]) == [
         pytest.approx((2.0, 0.0, 0.0))
     ]
+
+
+def test_interior_point_keeps_clear_of_the_chords_it_was_given():
+    """A hole drawn as the octagon inside its circle: the point nearest the centre outside the
+    octagon lies in the true hole, and a clearance as wide as the chords' error keeps it out."""
+    outer = [(-20.5, -20.5), (20.5, -20.5), (20.5, 20.5), (-20.5, 20.5)]
+    octagon = [(10 * math.cos(k * math.pi / 4), 10 * math.sin(k * math.pi / 4)) for k in range(8)]
+    assert math.hypot(*interior_point(outer, [], excluded=[octagon])) < 10.0
+    sagitta = 10 * (1 - math.cos(math.pi / 8))
+    assert math.hypot(*interior_point(outer, [], excluded=[octagon], clearance=2 * sagitta)) > 10.0

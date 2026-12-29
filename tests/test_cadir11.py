@@ -1480,3 +1480,40 @@ def test_a_pattern_seeded_by_features_names_the_features_it_copies():
     ).features
     assert features[1].pattern.seed_kind == "features"
     assert features[1].pattern.seed_features == (features[0].item,) == (30,)
+
+
+def test_a_face_with_a_round_hole_gets_a_point_outside_the_true_hole():
+    """Read on a private design: an annulus between r 10 and r 20.5, whose point was drawn inside
+    the hole's polygon of 8 chords but within the circle itself, so the engine took the hole's wall."""
+    from f3d2solidcraft.reader.cadir11 import _face_profile
+
+    def circle(radius):
+        return {
+            "geometry": {
+                "kind": "solved",
+                "value": {
+                    "kind": "circle",
+                    "center": _xyz(0, 0, 0),
+                    "axis": _xyz(0, 0, 1),
+                    "ref_direction": _xyz(1, 0, 0),
+                    "radius": radius,
+                },
+            }
+        }
+
+    plane = {"kind": "plane", "origin": _xyz(0, 0, 0), "normal": _xyz(0, 0, 1), "u_axis": _xyz(1, 0, 0)}
+    state = {
+        "faces": {"f": {"surface": "s", "shell": "h", "loops": {"loops": ["l1", "l2"]}}},
+        "surfaces": {"s": {"geometry": {"kind": "solved", "value": plane}}},
+        "loops": {"l1": {"boundary": {"coedges": ["k1"]}}, "l2": {"boundary": {"coedges": ["k2"]}}},
+        "coedges": {"k1": {"edge": "e1"}, "k2": {"edge": "e2"}},
+        "edges": {
+            "e1": {"carrier": {"curve": "c1", "param_range": [-math.pi, math.pi]}},
+            "e2": {"carrier": {"curve": "c2", "param_range": [-math.pi, math.pi]}},
+        },
+        "curves": {"c1": circle(20.5), "c2": circle(10.0)},
+        "shells": {"h": {"region": "r"}},
+        "regions": {"r": {"body": "b"}},
+    }
+    point = _face_profile(state, "f")["point"]
+    assert 10.0 < math.hypot(point[0], point[1]) < 20.5
