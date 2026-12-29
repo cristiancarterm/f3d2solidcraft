@@ -275,10 +275,13 @@ def driver(ctx: Context, fusion_name: str) -> str | None:
     return None
 
 
-def named_length(ctx: Context, name: str | None, number: float) -> str | None:
-    """The parameter the file names for a length, where the engine computed it to that very length."""
+def named_length(ctx: Context, name: str | None, number: float, unit: str = "mm") -> str | None:
+    """The parameter the file names for a value, where the engine computed it to that very value.
+
+    `unit` is the engine's: `mm` for a length, `deg` for an angle, empty for a plain number.
+    """
     computed = ctx.param_values.get(name) if name else None
-    if name not in ctx.param_names or computed is None or computed[1] != "mm":
+    if name not in ctx.param_names or computed is None or computed[1] != unit:
         return None
     return ctx.param_names[name] if abs(computed[0] - number) <= 1e-9 * max(1.0, abs(number)) else None
 

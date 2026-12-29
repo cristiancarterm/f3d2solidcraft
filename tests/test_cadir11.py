@@ -1216,3 +1216,79 @@ def test_a_join_reads_every_body_it_targets():
         .extrude
     )
     assert ex.target_bodies == ("f3d:brep:entity#1", "f3d:brep:entity#2")
+
+
+def test_a_circular_pattern_of_faces_reads_its_axis_count_angle_and_the_surface_of_each_face():
+    geometry = _face_geometry()
+    geometry["surfaces"] = [
+        {
+            "id": "p",
+            "geometry": {
+                "kind": "solved",
+                "value": {
+                    "kind": "plane",
+                    "origin": _xyz(0, 0, 3),
+                    "normal": _xyz(0, 0, 1),
+                    "u_axis": _xyz(1, 0, 0),
+                },
+            },
+        }
+    ]
+    layout = {
+        "kind": "circular",
+        "value": {
+            "axis": {"inputs": [], "resolved": {"origin": _xyz(0, 1.5, 0), "direction": _xyz(0, 1, 0)}},
+            "angular": {
+                "spacing": {"kind": "span", "value": {"count": param(8), "span": param(9)}},
+                "sides": {"kind": "one"},
+            },
+        },
+    }
+    seeds = {"kind": "faces", **picked("face", "f9")}
+    pattern = {"seeds": seeds, "layout": layout, "instances": {"kind": "implicit", "value": []}}
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("CircularPattern", 1, 70), "CircularPattern1", "pattern", pattern),
+        ],
+        geometry=geometry,
+        parameters=[
+            parameter(8, "d8", 4, EXTRUDE_F, length=0),
+            parameter(9, "d9", 6.283185307179586, EXTRUDE_F, length=0),
+        ],
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    p = parse_cadir(doc).features[1].pattern
+    assert (p.form, p.seed_kind, p.seed_faces) == ("circular", "faces", ("f9",))
+    assert (p.axis_origin, p.axis_direction) == ((0.0, 1.5, 0.0), (0.0, 1.0, 0.0))
+    assert (p.count, p.count_param, p.angle_param) == (4, "d8", "d9")
+    assert p.angle_rad == pytest.approx(2 * math.pi)
+    ((surface,),) = [p.seed_face_surfaces]
+    assert surface["kind"] == "plane" and "inside" in surface
+    assert p.seed_face_bodies == ("f3d:brep:entity#1",)
+
+
+def test_a_nurbs_edge_has_a_point_inside_it():
+    from f3d2solidcraft.reader.cadir11 import _edge_interior
+
+    nurbs = {
+        "kind": "nurbs",
+        "degree": 1,
+        "knots": [0.0, 0.0, 2.0, 2.0],
+        "poles": {"kind": "polynomial", "points": [_xyz(0, 0, 0), _xyz(4, 0, 2)]},
+        "periodic": False,
+    }
+    state = {
+        "edges": {"e": {"carrier": {"curve": "c", "param_range": [0.0, 2.0]}}},
+        "curves": {"c": {"geometry": {"kind": "solved", "value": nurbs}}},
+    }
+    assert _edge_interior(state, "e") == pytest.approx({"x": 2.0, "y": 0.0, "z": 1.0})
+    # A closed curve cadmpeg flags `periodic` but writes clamped, its knots one per pole plus the
+    # degree plus one (read on a public design's shell), evaluates the same way; one whose knots do
+    # not fit its poles gives no point.
+    nurbs["periodic"] = True
+    assert _edge_interior(state, "e") == pytest.approx({"x": 2.0, "y": 0.0, "z": 1.0})
+    nurbs["knots"] = [0.0, 1.0, 2.0]
+    assert _edge_interior(state, "e") is None

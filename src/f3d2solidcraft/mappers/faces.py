@@ -106,7 +106,9 @@ def _same_surface(wanted: dict, face: dict, placement) -> bool:
     return False
 
 
-def _found(feature: Feature, ctx: Context, verb: str, command: str) -> tuple[str, list[list[float]], int]:
+def found_faces(
+    ctx: Context, surfaces: tuple[dict, ...], bodies: tuple[str, ...], verb: str, command: str
+) -> tuple[str, list[list[float]], int]:
     """The rebuilt body the file's faces are on, a point picking each of them, and its face count.
 
     The file names each face by its id in the input state, which carries its surface: the face of
@@ -118,21 +120,19 @@ def _found(feature: Feature, ctx: Context, verb: str, command: str) -> tuple[str
     """
     from f3d2solidcraft.mappers.components import holder_of, world_transform
 
-    motion = feature.face_motion
-    if any(s.get("kind") not in _IDENTIFIED for s in motion.face_surfaces):
-        kinds = sorted({str(s.get("kind")) for s in motion.face_surfaces} - set(_IDENTIFIED))
+    if any(s.get("kind") not in _IDENTIFIED for s in surfaces):
+        kinds = sorted({str(s.get("kind")) for s in surfaces} - set(_IDENTIFIED))
         raise Unsupported(f"this {verb} a {', '.join(kinds)} face, which this does not find on a body")
-    bodies = set(motion.face_bodies)
-    if len(bodies) != 1:
-        raise Unsupported(f"this {verb} faces of {len(bodies)} bodies, and {command} takes one")
-    (body,) = bodies
+    if len(set(bodies)) != 1:
+        raise Unsupported(f"this {verb} faces of {len(set(bodies))} bodies, and {command} takes one")
+    (body,) = set(bodies)
     name = ctx.body_names.get(body)
     if name is None:
         raise Unsupported("its body was not rebuilt natively")
     placement = world_transform(ctx, holder_of(ctx, body) or "")
     faces = ctx.engine.query("model.faces", {"body": name}).get("faces") or []
     points = []
-    for wanted in motion.face_surfaces:
+    for wanted in surfaces:
         found = [f for f in faces if _same_surface(wanted, f, placement)]
         inside = wanted.get("inside") if wanted.get("kind") == "plane" else None
         if inside is not None and found:
@@ -153,13 +153,15 @@ def _placed(point, placement) -> list[float]:
 
 
 def _offset_resolved(feature: Feature, ctx: Context) -> list[str]:
-    """Offset the faces the file names (`_found`) with `solid.offset_face`.
+    """Offset the faces the file names (`found_faces`) with `solid.offset_face`.
 
     Fusion and SolidCraft 0.75.0 both run a positive distance along the face's outward normal (read
     on a public design: a concave sphere of 1.75 mm offset -0.3 comes out at 2.05).
     """
     motion = feature.face_motion
-    name, points, _count = _found(feature, ctx, "offset moves", "solid.offset_face")
+    name, points, _count = found_faces(
+        ctx, motion.face_surfaces, motion.face_bodies, "offset moves", "solid.offset_face"
+    )
     distance = named_length(ctx, motion.distance_param, motion.distance_mm) or f"{motion.distance_mm} mm"
     params = {"faces": points, "distance": distance, "body": name, "name": feature.name}
     warnings: list[str] = []
@@ -171,7 +173,7 @@ def _offset_resolved(feature: Feature, ctx: Context) -> list[str]:
 @register("SurfaceDeleteFace")
 @definition("delete_faces")
 def map_delete_faces(feature: Feature, ctx: Context) -> list[str]:
-    """Delete Face: the faces the file names (`_found`), healed or left open as it says.
+    """Delete Face: the faces the file names (`found_faces`), healed or left open as it says.
 
     Fusion's `SurfaceDeleteFace` leaves the gap open (`heal: open`) and the rest a surface body;
     `face.delete` does the same with `heal: false`.
@@ -179,7 +181,7 @@ def map_delete_faces(feature: Feature, ctx: Context) -> list[str]:
     motion = feature.face_motion
     if motion is None or not motion.faces or len(motion.face_surfaces) != len(motion.faces):
         raise Unsupported("the file does not resolve the faces this deletes in its input state")
-    name, points, count = _found(feature, ctx, "deletes", "face.delete")
+    name, points, count = found_faces(ctx, motion.face_surfaces, motion.face_bodies, "deletes", "face.delete")
     warnings: list[str] = []
     if len(points) >= count:
         # Every face the body has left: Fusion lets that go and the body is gone; SolidCraft 0.75.0

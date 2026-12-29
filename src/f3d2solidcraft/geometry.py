@@ -263,13 +263,29 @@ def nurbs_points(
             f"got {len(knots)}"
         )
     start, end = knots[degree], knots[len(knots) - degree - 1]
-    out: list[Point2] = []
-    for step in range(segments + 1):
-        t = start + (end - start) * step / segments
+    ts = [start + (end - start) * step / segments for step in range(segments + 1)]
+    return [(p[0], p[1]) for p in nurbs_at(degree, knots, poles, weights, ts)]
+
+
+def nurbs_at(
+    degree: int, knots: list[float], poles: list[tuple[float, ...]], weights: list[float], ts: list[float]
+) -> list[tuple[float, ...]]:
+    """A NURBS curve evaluated at each parameter of `ts`, by de Boor's algorithm, in any dimension.
+
+    Rational all through: the weights are carried in homogeneous coordinates and divided out at the
+    end, so a curve with weights other than 1 comes out on the curve and not on its control polygon.
+    """
+    if len(poles) != len(weights) or len(knots) != len(poles) + degree + 1:
+        raise UnsupportedGeometry(
+            f"a degree {degree} spline with {len(poles)} poles needs {len(poles) + degree + 1} knots, "
+            f"got {len(knots)}"
+        )
+    out: list[tuple[float, ...]] = []
+    for t in ts:
         span = _span(degree, knots, t)
-        # de Boor on (x·w, y·w, w), so the division at the end is the rational part
+        # de Boor on (x·w, y·w, ..., w), so the division at the end is the rational part
         working = [
-            (poles[span - degree + i][0] * w, poles[span - degree + i][1] * w, w)
+            (*(c * w for c in poles[span - degree + i]), w)
             for i, w in enumerate(weights[span - degree : span + 1])
         ]
         for level in range(1, degree + 1):
@@ -279,8 +295,8 @@ def nurbs_points(
                 alpha = 0.0 if hi == lo else (t - lo) / (hi - lo)
                 before, now = working[i - 1], working[i]
                 working[i] = tuple(b * (1.0 - alpha) + n * alpha for b, n in zip(before, now))
-        x, y, w = working[degree]
-        out.append((x / w, y / w) if w else (x, y))
+        *point, w = working[degree]
+        out.append(tuple(c / w for c in point) if w else tuple(point))
     return out
 
 

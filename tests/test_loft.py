@@ -147,11 +147,13 @@ def test_the_corpus_loft_is_built_and_what_stands_behind_it_is_its_own_wall(corp
     # section (its first pole is the point IR 10 read as the apex), and the loft picks its region. So
     # both sections are profiles and no apex is drawn.
     assert not [w for w in loft.warnings if "the apex of this loft was drawn into" in w], loft.warnings
-    # The wall behind it, and the cascade it holds. cadmpeg 0.7 types the shell, by its definition;
-    # its removed face has no bounding edge this reader can place (spline edges), so it is refused.
-    assert by_ordinal[6].status == "fallback"
-    assert "removed faces" in by_ordinal[6].detail, by_ordinal[6].detail
-    assert [by_ordinal[o].status for o in (7, 8, 10, 11, 12)] == ["fallback"] * 5
+    # The wall behind it moved on. cadmpeg 0.7 types the shell, by its definition; its removed face
+    # is bounded by a closed spline edge, which the reader places since lot 3, so the shell and the
+    # chamfer after it build. The next wall is `Chaflán2` (ordinal 8), one of whose three seed edges
+    # cadmpeg leaves `unresolved` (`not_found`), and the cascade behind it.
+    assert by_ordinal[6].status == "exact", by_ordinal[6].detail
+    assert by_ordinal[7].status == "exact"
+    assert [by_ordinal[o].status for o in (8, 10, 11, 12)] == ["fallback"] * 4
 
     apex_name = ctx.sketch_names[next(s for s in ctx.sketch_names if s.endswith(APEX))]
     drawn = next(s for s in after["sketches"] if s["name"] == apex_name)

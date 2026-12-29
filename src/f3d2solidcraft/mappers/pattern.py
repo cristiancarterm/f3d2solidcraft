@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import math
+
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.faces import found_faces
 from f3d2solidcraft.mappers.outputs import name_outputs
+from f3d2solidcraft.mappers.params import named_length
 from f3d2solidcraft.model import Feature
 
 
@@ -52,6 +56,8 @@ def map_pattern(feature: Feature, ctx: Context) -> list[str]:
             f"itself ({pattern.pattern_kind!r}), so there is no plane, axis or count to build it "
             "about — and none of those is guessable"
         )
+    if pattern.form == "circular" and pattern.seed_kind == "faces":
+        return _circular_faces(feature, ctx)
     if pattern.seed_kind != "bodies" or not pattern.seed_bodies:
         raise Unsupported(
             f"this {pattern.form} pattern takes its seed as {pattern.seed_kind!r}, which names no "
@@ -99,5 +105,44 @@ def _mirror(feature: Feature, ctx: Context) -> list[str]:
     }
     warnings: list[str] = []
     out = ctx.engine.execute("solid.mirror", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
+
+
+def _circular_faces(feature: Feature, ctx: Context) -> list[str]:
+    """A circular pattern of faces (a boss or a pocket): `solid.pattern.circular` with `faces`.
+
+    The faces are found on the rebuilt body as an offset's are (`found_faces`), the axis is the one
+    CADIR 11 resolves, carried to the world by the placement of the faces' component, and the count
+    and angle follow the parameters the file names where the engine computes them to the same value.
+    """
+    from f3d2solidcraft.mappers.components import holder_of, world_transform
+
+    pattern = feature.pattern
+    if not pattern.seed_faces or len(pattern.seed_face_surfaces) != len(pattern.seed_faces):
+        raise Unsupported("the file does not resolve the faces this pattern copies in its input state")
+    if pattern.axis_origin is None or pattern.axis_direction is None:
+        raise Unsupported("the file resolves no axis for this circular pattern")
+    if pattern.count is None or pattern.angle_rad is None:
+        raise Unsupported("the file gives this circular pattern no count or no angle")
+    name, points, _count = found_faces(
+        ctx, pattern.seed_face_surfaces, pattern.seed_face_bodies, "pattern copies", "solid.pattern.circular"
+    )
+    placement = world_transform(ctx, holder_of(ctx, pattern.seed_face_bodies[0]) or "")
+    origin, direction = list(pattern.axis_origin), list(pattern.axis_direction)
+    if placement is not None:
+        origin = [sum(placement[i][k] * origin[k] for k in range(3)) + placement[i][3] for i in range(3)]
+        direction = [sum(placement[i][k] * direction[k] for k in range(3)) for i in range(3)]
+    degrees = math.degrees(pattern.angle_rad)
+    params = {
+        "faces": points,
+        "body": name,
+        "axis": {"origin": origin, "dir": direction},
+        "count": named_length(ctx, pattern.count_param, pattern.count, "") or round(pattern.count),
+        "angle": named_length(ctx, pattern.angle_param, degrees, "deg") or f"{degrees:.10g} deg",
+        "name": feature.name,
+    }
+    warnings: list[str] = []
+    out = ctx.engine.execute("solid.pattern.circular", params)
     name_outputs(feature, ctx, out, warnings)
     return warnings

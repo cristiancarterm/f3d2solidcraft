@@ -154,3 +154,17 @@ def test_a_polynomial_spline_writes_its_poles_without_a_weight():
     }
     assert nurbs_curve(polynomial) == nurbs_curve(rational)
     assert nurbs_curve(polynomial) == (1, [0.0, 0.0, 1.0, 1.0], [(0.0, 0.0), (2.0, 4.0)], [1.0, 1.0])
+
+
+def test_a_nurbs_curve_in_space_is_evaluated_at_the_parameters_asked():
+    from f3d2solidcraft.geometry import nurbs_at
+
+    # A quarter circle of radius 2 about z, at height 1: rational, degree 2, three poles.
+    w = math.sqrt(0.5)
+    poles = [(2.0, 0.0, 1.0), (2.0, 2.0, 1.0), (0.0, 2.0, 1.0)]
+    (mid,) = nurbs_at(2, [0, 0, 0, 1, 1, 1], poles, [1.0, w, 1.0], [0.5])
+    assert mid == pytest.approx((math.sqrt(2), math.sqrt(2), 1.0))
+    # and a polynomial line, whose parameter runs over its own knots
+    assert nurbs_at(1, [3.0, 3.0, 5.0, 5.0], [(0, 0, 0), (4, 0, 0)], [1, 1], [4.0]) == [
+        pytest.approx((2.0, 0.0, 0.0))
+    ]

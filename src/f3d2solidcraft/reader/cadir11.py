@@ -29,7 +29,7 @@ import math
 import re
 from urllib.parse import unquote
 
-from f3d2solidcraft.geometry import interior_point, polygon_area
+from f3d2solidcraft.geometry import UnsupportedGeometry, interior_point, nurbs_at, polygon_area
 
 # The IR this translation reads: the one cadmpeg 0.7 writes. A string in the dump, "ir_version": "11".
 CADIR_VERSION = "11"
@@ -888,7 +888,7 @@ def _datum(v: dict) -> dict:
     return {"definition": f"datum_{element or 'unknown'}"}
 
 
-def _pattern(v: dict) -> dict:
+def _pattern(v: dict, values: _Values, before: dict) -> dict:
     seeds = _dict(v.get("seeds"))
     layout, lv = _tagged(v.get("layout"))
     # A body seed names its bodies by a selection of its own, `bodies`.
@@ -903,8 +903,39 @@ def _pattern(v: dict) -> dict:
             "form": layout or "unknown",
             "kind": "resolved" if resolved else "unresolved",
             **_mirror_plane(layout, lv),
+            **_circular(layout, lv, values),
             "join": seeds.get("join") is True,
         },
+        "faces": _seed_faces(seeds, before) if seeds.get("kind") == "faces" else {},
+    }
+
+
+def _seed_faces(seeds: dict, before: dict) -> dict:
+    """A face seed, read as an offset's faces are: each face's surface in the input state and body."""
+    faces = _resolved(seeds, "face") or []
+    held = [f for f in faces if f in before["faces"]]
+    every = len(held) == len(faces)
+    return {
+        "faces": faces,
+        "surfaces": [_surface_of(before, f) for f in held] if every else [],
+        "bodies": [_body_of_face(before, f) for f in held] if every else [],
+    }
+
+
+def _circular(layout: object, value: object, values: _Values) -> dict:
+    """A circular layout's resolved axis, count and angle (radians), with the parameters they name."""
+    if layout != "circular":
+        return {}
+    axis = _dict(_dict(_dict(value).get("axis")).get("resolved"))
+    spacing, sv = _tagged(_dict(_dict(value).get("angular")).get("spacing"))
+    sv = _dict(sv) if spacing == "span" else {}
+    origin, direction = _vec(axis.get("origin")), _vec(axis.get("direction"))
+    return {
+        "axis": {"origin": list(origin), "direction": list(direction)} if origin and direction else None,
+        "count": values.number(sv.get("count")),
+        "count_param": values.parameter(sv.get("count"))[0],
+        "angle": values.number(sv.get("span")),
+        "angle_param": values.parameter(sv.get("span"))[0],
     }
 
 
@@ -1098,7 +1129,10 @@ def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple
     """Points of a B-rep edge at these fractions of its parameter range, or None.
 
     A line at `origin + t * direction`, a circle at angle t from its reference direction about its
-    axis (CADIR 11 spec section 4.2). Any other curve gives none: its parameter is not read here.
+    axis (CADIR 11 spec section 4.2), a NURBS at its own parameter t (`nurbs_at`): a closed one
+    cadmpeg flags `periodic` comes clamped all the same (read on a public design's shell edge: 155
+    poles, the first and last equal, 161 knots), and one whose knots do not fit its poles gives none.
+    Any other curve gives none: its parameter is not read here.
     """
     carrier = _dict(_dict(state["edges"].get(edge_id)).get("carrier"))
     bounds = _list(carrier.get("param_range"))
@@ -1128,7 +1162,31 @@ def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple
             tuple(c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side))
             for t in ts
         ]
+    elif kind == "nurbs":
+        return _nurbs_points(curve, ts)
     return None
+
+
+def _nurbs_points(curve: dict, ts: list[float]) -> list[tuple] | None:
+    """A B-rep NURBS curve at these parameters: polynomial poles are bare points, rational ones
+    `{point, weight}`."""
+    poles_kind, _ = _tagged(curve.get("poles"))
+    points = _list(_dict(curve.get("poles")).get("points"))
+    rational = poles_kind == "rational"
+    poles = [_vec(_dict(p).get("point") if rational else p) for p in points]
+    weights = [_number(_dict(p).get("weight")) if rational else 1.0 for p in points]
+    knots = [_number(k) for k in _list(curve.get("knots"))]
+    degree = curve.get("degree")
+    if (
+        not isinstance(degree, int)
+        or any(p is None for p in poles)
+        or any(v is None for v in (*weights, *knots))
+    ):
+        return None
+    try:
+        return nurbs_at(degree, knots, poles, weights, ts)
+    except UnsupportedGeometry:
+        return None
 
 
 # How many points a curved edge is drawn with when a face's boundary is turned into a polygon.
@@ -1355,7 +1413,7 @@ def _definition(
     if kind == "datum":
         return _datum(v)
     if kind == "pattern":
-        return _pattern(v)
+        return _pattern(v, values, before)
     if kind == "stored":
         return _stored(v, meshes)
     if kind == "loft":

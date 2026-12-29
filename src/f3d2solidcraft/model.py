@@ -323,6 +323,19 @@ class Pattern:
     mirror_origin: Vec3 | None = None
     mirror_normal: Vec3 | None = None
     join: bool = False
+    # A face seed (`seed_kind` faces): the faces, each one's surface in the input state and its body,
+    # read as an offset's are (`FaceMotion`).
+    seed_faces: tuple[str, ...] = ()
+    seed_face_surfaces: tuple[dict, ...] = ()
+    seed_face_bodies: tuple[str, ...] = ()
+    # A circular layout as CADIR 11 resolves it: the axis, how many instances over what angle, and
+    # the parameters those two name.
+    axis_origin: Vec3 | None = None
+    axis_direction: Vec3 | None = None
+    count: float | None = None
+    count_param: str | None = None
+    angle_rad: float | None = None
+    angle_param: str | None = None
 
 
 @dataclass(frozen=True)

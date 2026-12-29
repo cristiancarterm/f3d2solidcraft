@@ -423,6 +423,15 @@ def _state_faces(model: dict) -> dict[str, int]:
     return {who: n for who, n in counts.items() if who not in twice}
 
 
+def _surfaces(records: object) -> tuple[dict, ...]:
+    """Surface descriptors (`kind` and the fields that identify it), their vectors as tuples."""
+    return tuple(
+        {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in _dict(s).items()}
+        for s in records or []
+        if isinstance(s, dict)
+    )
+
+
 def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotion:
     """An `OffsetFaces` as the file states it: the motion, and how it names the faces."""
     motion = defn.get("motion") if isinstance(defn.get("motion"), dict) else {}
@@ -437,10 +446,7 @@ def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotio
         if isinstance(moved := operand.get("faces"), list) and all(isinstance(f, str) for f in moved)
         else (),
         distance_param=motion.get("parameter") if isinstance(motion.get("parameter"), str) else None,
-        face_surfaces=tuple(
-            {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in _dict(s).items()}
-            for s in operand.get("surfaces") or []
-        ),
+        face_surfaces=_surfaces(operand.get("surfaces")),
         face_bodies=tuple(str(b or "") for b in operand.get("bodies") or []),
         heal=defn.get("heal") != "open",
     )
@@ -473,6 +479,8 @@ def _pattern(defn: dict) -> Pattern:
     value = first.get("value") if isinstance(first.get("value"), dict) else {}
     inner = value.get("value") if isinstance(value.get("value"), dict) else {}
     bodies = inner.get("bodies") if isinstance(inner.get("bodies"), list) else []
+    faces = _dict(defn.get("faces"))
+    axis = _dict(pattern.get("axis"))
     return Pattern(
         form=str(pattern.get("form") or "unknown"),
         pattern_kind=str(pattern.get("kind") or "unknown"),
@@ -481,6 +489,15 @@ def _pattern(defn: dict) -> Pattern:
         mirror_origin=_vec3(pattern.get("origin")),
         mirror_normal=_vec3(pattern.get("normal")),
         join=pattern.get("join") is True,
+        seed_faces=tuple(str(f) for f in faces.get("faces") or [] if isinstance(f, str)),
+        seed_face_surfaces=_surfaces(faces.get("surfaces")),
+        seed_face_bodies=tuple(str(b or "") for b in faces.get("bodies") or []),
+        axis_origin=_vec3(axis.get("origin")),
+        axis_direction=_vec3(axis.get("direction")),
+        count=_number(pattern.get("count")),
+        count_param=pattern.get("count_param") if isinstance(pattern.get("count_param"), str) else None,
+        angle_rad=_number(pattern.get("angle")),
+        angle_param=pattern.get("angle_param") if isinstance(pattern.get("angle_param"), str) else None,
     )
 
 
