@@ -1193,7 +1193,9 @@ def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple
     """Points of a B-rep edge at these fractions of its parameter range, or None.
 
     A line at `origin + t * direction`, a circle at angle t from its reference direction about its
-    axis (CADIR 11 spec section 4.2), a NURBS at its own parameter t (`nurbs_at`): a closed one
+    axis (CADIR 11 spec section 4.2), an ellipse at `center + major cos t r + minor sin t s` with r
+    its major direction and s = axis x r (the same section), a NURBS at its own parameter t
+    (`nurbs_at`): a closed one
     cadmpeg flags `periodic` comes clamped all the same (read on a public design's shell edge: 155
     poles, the first and last equal, 161 knots), and one whose knots do not fit its poles gives none.
     Any other curve gives none: its parameter is not read here.
@@ -1224,6 +1226,20 @@ def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple
         side = _cross3(axis, ref)
         return [
             tuple(c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side))
+            for t in ts
+        ]
+    elif kind == "ellipse":
+        center, axis, ref = (
+            _vec(curve.get("center")),
+            _vec(curve.get("axis")),
+            _vec(curve.get("major_direction")),
+        )
+        major, minor = _number(curve.get("major_radius")), _number(curve.get("minor_radius"))
+        if center is None or axis is None or ref is None or major is None or minor is None:
+            return None
+        side = _cross3(axis, ref)
+        return [
+            tuple(c + major * math.cos(t) * r + minor * math.sin(t) * s for c, r, s in zip(center, ref, side))
             for t in ts
         ]
     elif kind == "nurbs":

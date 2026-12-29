@@ -1572,3 +1572,60 @@ def test_a_kind_cadmpeg_typed_and_the_reader_does_not_translate_keeps_cadmpeg_s_
         )
     ).features
     assert (typed.definition_kind, opaque.definition_kind) == ("sweep", "native")
+
+
+def _elliptic_face_geometry():
+    """Face f9 at z = 3: a 4 x 2 half-ellipse arc (x >= 0) closed by the segment of the y axis."""
+    geometry = _face_geometry()
+    geometry["curves"].append(
+        {
+            "id": "c7",
+            "geometry": {
+                "kind": "solved",
+                "value": {
+                    "kind": "ellipse",
+                    "center": _xyz(0, 0, 3),
+                    "axis": _xyz(0, 0, 1),
+                    "major_direction": _xyz(1, 0, 0),
+                    "major_radius": 4.0,
+                    "minor_radius": 2.0,
+                },
+            },
+        }
+    )
+    geometry["curves"].append(
+        {
+            "id": "c6",
+            "geometry": {
+                "kind": "solved",
+                "value": {"kind": "line", "origin": _xyz(0, 2, 3), "direction": _xyz(0, -1, 0)},
+            },
+        }
+    )
+    geometry["edges"] += [
+        {"id": "e7", "carrier": {"curve": "c7", "param_range": [-math.pi / 2, math.pi / 2]}},
+        {"id": "e6", "carrier": {"curve": "c6", "param_range": [0.0, 4.0]}},
+    ]
+    geometry["coedges"] += [{"id": "k7", "edge": "e7"}, {"id": "k6", "edge": "e6"}]
+    geometry["loops"][0]["boundary"]["coedges"] = ["k7", "k6"]
+    return geometry
+
+
+def test_a_shell_gives_a_point_inside_a_planar_face_bounded_by_an_ellipse():
+    shell = {"removed": picked("face", "f9"), "thickness": {"kind": "offsets", "inside": literal(2.0)}}
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Shell", 1, 80), "Shell1", "shell", shell),
+        ],
+        geometry=_elliptic_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    s = parse_cadir(doc).features[1].shell
+    # The edge points: the ellipse at the middle of its range is its major vertex (4, 0, 3).
+    ellipse, line = sorted(s.bounding_points, reverse=True)
+    assert ellipse == pytest.approx((4.0, 0.0, 3.0)) and line == pytest.approx((0.0, 0.0, 3.0))
+    ((x, y, z),) = s.face_points
+    assert z == 3.0 and x > 0 and (x / 4) ** 2 + (y / 2) ** 2 < 1
