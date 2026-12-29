@@ -40,21 +40,31 @@ changed wording and escaped the converter's regex; the reply then came back as a
 | | passed | failed | skipped |
 |---|---|---|---|
 | v0.4.2 on 0.75, before any change | 138 | 39 | 157 |
-| head, plain | 325 | 0 | 157 |
-| head, upstream public files mounted | 473 | 0 | 9 (platform) |
+| lot 3 head, plain | 325 | 0 | 157 |
+| lot 3 head, upstream public files mounted | 473 | 0 | 9 (platform) |
+| lot 4 head `0fcd645`, plain | 376 | 0 | 157 |
+| lot 4 head `0fcd645`, upstream public files mounted | 524 | 0 | 9 (platform) |
 
 ## Owner's 36 designs (aggregate, coordinator's own rerun at `87606a5`)
 
-| | run 1 | final (run 7) |
-|---|---|---|
-| features exact | 276 | 339 |
-| features inferred | | 16 |
-| features fallback | 255 | 192 |
-| features failed | | 3 |
-| native bodies | 13 | 20 |
-| imported bodies | | 29 |
-| designs verified (of 30 with a solid) | 30 | 30 |
-| rebuild check exercised / passing | | 12 / 12 |
+| | run 1 | run 7 (lot 3) | run 9 (lot 4, `0fcd645`) |
+|---|---|---|---|
+| features exact | 276 | 339 | 398 |
+| features inferred | | 16 | 14 |
+| features fallback | 255 | 192 | 135 |
+| features failed | | 3 | 3 |
+| native bodies | 13 | 20 | 23 |
+| imported bodies | | 29 | 26 |
+| designs verified (of 30 with a solid) | 30 | 30 | 28 |
+| rebuild check exercised / passing | | 12 / 12 | |
+
+Run 9: the two designs no longer verified are now fully native instead of imported, and both
+differ from the original in SolidCraft, not in the reading: one has a fillet blend split across two
+faces (volume equal to 1e-12, one face more); the other replays equal to the original, but its saved
+file reopens with one chamfer in error ("the reference no longer exists as it was picked"), so that
+body comes back without the chamfer. The user gets a design that opens and builds, with one feature
+flagged in error in the timeline. `solid.chamfer` takes points or `{body, index}`; how the
+reference is stored is the engine's, so (c), to report upstream.
 
 Against the owner's own Fusion STEP exports (an independent reference): every design with a STEP solid
 matches body count, volume, bbox and faces, except 3 whose difference comes from cadmpeg's STEP
@@ -62,14 +72,30 @@ matches body count, volume, bbox and faces, except 3 whose difference comes from
 
 ## Remaining fallbacks, by class
 
-- (a) Data cadmpeg 0.7.18 does not give: opaque definitions (split body, draft, thread, sweep, surface
-  patch and stitch, one revolve, mesh), B-rep base features with no recipe, extrude profile picks left
-  `native` with no resolution, a span side left `unread`, opaque shell face groups.
+- Correction (lot 4): the lot 3 report classed split body, draft, thread, sweep, surface patch and
+  stitch and one shell's face group as (a). They were (b), ours: cadmpeg 0.7.18 types every one of
+  them and the reader did not translate them (`scripts/native_kinds.py <folder>` prints, per design,
+  each feature left opaque with the kind cadmpeg gave it). Lot 4 reads and builds split body
+  (plane), draft, thread (catalogue size, TPI-suffixed size, custom pitch and angle), sweep (sketch
+  or edge path), the shell's ellipse-bounded faces, extrude to a point and to a curved face, sketch
+  ellipses and elliptical arcs, trimmed regions an inside curve splits, and fillets across bodies.
+  Patch and stitch stay unbuilt: on the one design that has them they sit on a body only an (a)
+  feature makes, so they could not be verified.
+- (a) Data cadmpeg 0.7.18 does not give: an unresolved revolve, extrude and form (T-spline), mesh,
+  B-rep base features with no recipe, extrude profile picks left `native` with no resolution, a
+  to_face pick with neither witness nor resolution, a span side left `unread`.
 - (c) SolidCraft 0.75.0 refuses, each checked against the file's own input state before classing:
   a fillet meeting a corner SMLib cannot blend (radius 2 mm on 3 mm faces), a 3 mm inward shell on a
   2.65 mm radius, a circular pattern of a single face, a fillet that builds only at r <= 0.1 mm where
   the file says 0.99 mm. Exact commands, parameters, messages and variants are in the private report,
   ready for an upstream issue.
+- (c), lot 4: two threads (an internal class on a pipe thread the engine takes without class, a
+  catalogue thread on a shaft Fusion resizes), a Schrader thread the catalogue lacks and whose custom
+  form does not fit the file's hole, a draft SMLib refuses on the file's own input state, a shell
+  the engine cannot prove a cavity for, a fillet on thread faces split differently from Fusion's.
+- The region cap for inferring an opaque profile (29) is the converter's own, measured (spec
+  sections 131, 152), now `convert --max-regions`; raised on the one design it stops, the search
+  then fails on the engine's boolean of the original (c).
 - A body that holds one of those roots is imported whole, so every later feature on it falls back too
   (cascade).
 
@@ -81,6 +107,10 @@ matches body count, volume, bbox and faces, except 3 whose difference comes from
 - cadmpeg 0.7.18 writes horizontal/vertical sketch dimensions as aligned distances (the CADIR 11 spec
   has both): an upstream decoder gap worth an issue.
 - One sketch of a public design solves with dof 14: one offset dimension is not rebuilt yet.
+- Pre-existing, found in lot 4, not changed: a revolve profile pick cadmpeg leaves `native` within a
+  sketch is read as the whole sketch; on the public `mango para lima` the sketch holds several
+  regions, so its first revolve builds without its bore and is reported exact. Needs a decision: the
+  same rule serves extrudes elsewhere.
 - Feature names are now Fusion's stored names (`Extrude1`), as IR 11 gives them.
 
 ## Housekeeping
