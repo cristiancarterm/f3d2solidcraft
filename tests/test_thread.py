@@ -1,8 +1,11 @@
 """Thread: the face it is cut on and the thread the file's standard names, as written."""
 
+import math
+
 import pytest
 from test_cadir11 import EXTRUDE_F, _face_geometry, document, extrude, feature, fid, literal, picked
 
+from f3d2solidcraft.engine import CommandRefused
 from f3d2solidcraft.mappers import Context, Unsupported
 from f3d2solidcraft.mappers.thread import map_thread
 from f3d2solidcraft.model import Design, Feature, Thread
@@ -145,3 +148,66 @@ def test_what_is_not_read_is_refused_before_any_command(change, said):
     with pytest.raises(Unsupported, match=said):
         _run(engine, **change)
     assert engine.calls == []
+
+
+class _Catalogue(_Engine):
+    """An engine whose catalogue names only some sizes, as SolidCraft's refuses the others."""
+
+    def __init__(self, names):
+        super().__init__()
+        self.names = names
+
+    def execute(self, command, params):
+        self.calls.append((command, params))
+        if params["designation"] not in self.names:
+            raise CommandRefused(command, f"invalid parameters: unknown thread `{params['designation']}`")
+        return {"changed_bodies": ["Body1"]}
+
+
+FORM = {"major_diameter_mm": 33.249, "pitch_mm": 25.4 / 11, "flank_angle_rad": math.radians(55)}
+
+
+def test_a_size_whose_suffix_restates_the_pitch_in_threads_per_inch_is_cut_without_it():
+    engine = _Catalogue({"G 1"})
+    warnings = _run(engine, size="G 1-11", thread_class="A", **FORM)
+    assert [p["designation"] for _, p in engine.calls] == ["G 1-11", "G 1"]
+    assert engine.calls[-1][1]["class"] == "A" and warnings == ["the size 'G 1-11' is cut as 'G 1'"]
+
+
+def test_a_suffix_that_is_not_the_pitch_s_count_stays_and_a_size_not_named_is_cut_as_a_custom_v():
+    engine = _Catalogue({"Custom 7.798x0.79375x60"})
+    form = {"major_diameter_mm": 7.798, "pitch_mm": 0.79375, "flank_angle_rad": math.radians(60)}
+    warnings = _run(engine, size="0-48", thread_class="2B", **form)
+    assert [p["designation"] for _, p in engine.calls] == ["0-48", "Custom 7.798x0.79375x60"]
+    last = engine.calls[-1][1]
+    assert (last["series"], "class" in last) == ("custom", False)
+    assert "symmetric V of the file's major diameter, pitch and flank angle" in warnings[0]
+
+
+def test_when_no_size_is_named_the_last_refusal_is_the_report():
+    engine = _Catalogue(set())
+    with pytest.raises(CommandRefused, match="Custom 33.249"):
+        _run(engine, size="G 1-11", **FORM)
+    assert len(engine.calls) == 3
+
+
+def test_a_refusal_for_another_reason_is_not_retried():
+    class _Thin(_Engine):
+        def execute(self, command, params):
+            self.calls.append((command, params))
+            raise CommandRefused(command, "this 30 mm shaft is too thin for a modelled G 1 thread")
+
+    engine = _Thin()
+    with pytest.raises(CommandRefused, match="too thin"):
+        _run(engine, size="G 1-11", **FORM)
+    assert len(engine.calls) == 1
+
+
+def test_a_thread_reads_its_form_in_numbers_for_a_size_the_catalogue_may_not_name():
+    doc = _thread_doc({"kind": "full"})
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] = {
+        "f3d:flank_angle": {"kind": "angle", "value": literal(math.radians(60))}
+    }
+    th = parse_cadir(doc).features[1].thread
+    assert (th.major_diameter_mm, th.pitch_mm) == (7.974, 1.0)
+    assert th.flank_angle_rad == pytest.approx(math.radians(60))

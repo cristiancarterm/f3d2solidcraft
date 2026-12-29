@@ -495,6 +495,9 @@ def _thread(defn: dict) -> Thread:
         length_mm=_number(defn.get("length")),
         modeled=defn.get("modeled") if isinstance(defn.get("modeled"), bool) else None,
         starts_at_pick=defn.get("starts_at_pick") is True,
+        major_diameter_mm=_number(defn.get("major_diameter")),
+        pitch_mm=_number(defn.get("pitch")),
+        flank_angle_rad=_number(defn.get("flank_angle")),
     )
 
 

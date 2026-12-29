@@ -1608,6 +1608,12 @@ def _thread(v: dict, values: _Values, before: dict) -> dict:
         "length": values.number(lv) if length == "blind" else None,
         "starts_at_pick": bool(_dict(v.get("start"))),
         "modeled": values.flag(spec.get("modeled")),
+        # The thread's form in numbers, for a size the engine's catalogue does not name.
+        "major_diameter": values.number(spec.get("major_diameter")),
+        "pitch": values.number(spec.get("pitch")),
+        "flank_angle": values.number(
+            _dict(_dict(v.get("native_options")).get("f3d:flank_angle")).get("value")
+        ),
     }
 
 

@@ -2,10 +2,43 @@
 
 from __future__ import annotations
 
+import math
+
+from f3d2solidcraft.engine import CommandRefused
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.faces import found_faces
 from f3d2solidcraft.mappers.outputs import name_outputs
-from f3d2solidcraft.model import Feature
+from f3d2solidcraft.model import Feature, Thread
+
+#: The words the engine's refusal starts its reason with when its catalogue names no such size.
+UNKNOWN_SIZE = "unknown thread"
+#: Millimetres in an inch, to read a size's threads per inch against the file's pitch.
+INCH_MM = 25.4
+#: The flank angles the engine cuts a custom symmetric V thread at (ISO 68-1's construction).
+CUSTOM_V_DEGREES = (20.0, 90.0)
+
+
+def _without_tpi(size: str, pitch_mm: float | None) -> str | None:
+    """The size without a trailing `-N` that only restates the file's pitch as N threads per inch.
+
+    Fusion writes some sizes with their threads per inch after them (a BSP pipe thread `G 1-11`),
+    where the engine's catalogue names the size alone (`G 1`). Taken off only when N is the pitch's
+    own count, so a number that belongs to the size is never dropped.
+    """
+    head, dash, tail = size.rpartition("-")
+    if not dash or not head or not tail.isdigit() or not pitch_mm:
+        return None
+    return head.strip() if abs(INCH_MM / pitch_mm - int(tail)) <= 1e-6 * int(tail) else None
+
+
+def _custom(thread: Thread) -> str | None:
+    """A custom symmetric V thread of the file's major diameter, pitch and flank angle, or None."""
+    if thread.major_diameter_mm is None or thread.pitch_mm is None or thread.flank_angle_rad is None:
+        return None
+    degrees = math.degrees(thread.flank_angle_rad)
+    if not CUSTOM_V_DEGREES[0] <= degrees <= CUSTOM_V_DEGREES[1]:
+        return None
+    return f"Custom {thread.major_diameter_mm:.10g}x{thread.pitch_mm:.10g}x{degrees:.10g}"
 
 
 @register("Thread")
@@ -13,10 +46,11 @@ from f3d2solidcraft.model import Feature
 def map_thread(feature: Feature, ctx: Context) -> list[str]:
     """One `solid.thread` on the face found by its surface, with the size and class as the file writes them.
 
-    The thread catalogue reads a standard's own size names (`1/4-20 UNC`, `M8x1`, `G 1/2`); a size
-    it does not read is the engine's refusal, reported as such. A full-length thread starts at the
-    face's free end, as the engine does by default; a blind one is read only where the file does not
-    name the end it starts at.
+    The thread catalogue reads a standard's own size names (`1/4-20 UNC`, `M8x1`, `G 1/2`). A size it
+    does not name is tried without a threads-per-inch suffix that restates the pitch, then cut as a
+    custom V thread of the file's own major diameter, pitch and flank angle, which the report says.
+    A full-length thread starts at the face's free end, as the engine does by default; a blind one
+    is read only where the file does not name the end it starts at.
     """
     thread = feature.thread
     if thread is None:
@@ -33,18 +67,32 @@ def map_thread(feature: Feature, ctx: Context) -> list[str]:
         ctx, thread.face_surfaces, thread.face_bodies, "thread is cut on", "solid.thread"
     )
     # The face with its body: a point alone may land on another body standing at the same place.
-    params: dict = {
-        "faces": [{"body": body, "point": point}],
-        "designation": thread.size,
-        "modeled": thread.modeled is True,
-    }
-    if thread.thread_class:
-        params["class"] = thread.thread_class
+    common: dict = {"faces": [{"body": body, "point": point}], "modeled": thread.modeled is True}
     if thread.hand in ("right", "left"):
-        params["hand"] = thread.hand
+        common["hand"] = thread.hand
     if thread.extent == "blind":
-        params.update(extent="length", length=f"{thread.length_mm:.10g} mm")
-    params["name"] = feature.name
-    warnings: list[str] = []
-    name_outputs(feature, ctx, ctx.engine.execute("solid.thread", params), warnings)
+        common.update(extent="length", length=f"{thread.length_mm:.10g} mm")
+    common["name"] = feature.name
+    named = {"designation": thread.size, **({"class": thread.thread_class} if thread.thread_class else {})}
+    tries = [(named, [])]
+    shorter = _without_tpi(thread.size, thread.pitch_mm)
+    if shorter is not None:
+        tries.append(({**named, "designation": shorter}, [f"the size {thread.size!r} is cut as {shorter!r}"]))
+    custom = _custom(thread)
+    if custom is not None:
+        said = (
+            f"the catalogue names no size {thread.size!r}: cut as {custom!r}, a symmetric V of the file's "
+            "major diameter, pitch and flank angle, with no class"
+        )
+        tries.append(({"designation": custom, "series": "custom"}, [said]))
+    out, warnings = None, []
+    for size, said in tries:
+        try:
+            out, warnings = ctx.engine.execute("solid.thread", {**common, **size}), list(said)
+            break
+        except CommandRefused as exc:
+            # Only a size the catalogue does not name moves on; the last one's refusal is the report.
+            if UNKNOWN_SIZE not in exc.message or (size, said) == tries[-1]:
+                raise
+    name_outputs(feature, ctx, out, warnings)
     return warnings

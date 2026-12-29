@@ -597,6 +597,10 @@ class Thread:
     length_mm: float | None
     modeled: bool | None
     starts_at_pick: bool  # the file names the end it starts at, which is not read
+    # The thread's form in numbers: what a size the engine's catalogue does not name is cut from.
+    major_diameter_mm: float | None = None
+    pitch_mm: float | None = None
+    flank_angle_rad: float | None = None
 
 
 @dataclass(frozen=True)
