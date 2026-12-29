@@ -126,6 +126,7 @@ def apply_fallback(
     )
     if partial:
         engine.execute("solid.remove", {"bodies": partial})
+    _supersede(ctx, result, {b for b in result.fallback_bodies if ctx.body_names.get(b) in partial})
     kept = engine.body_readings()
     kept_names = {b["name"] for b in kept}
     try:
@@ -193,6 +194,30 @@ def apply_fallback(
         )
     result.imported_bodies = [b["name"] for b in imported if b["name"] in present]
     return warnings
+
+
+SUPERSEDED = "superseded"
+
+
+def _supersede(ctx: Context, result: ReplayResult, replaced: set[str]) -> None:
+    """A feature built whose every output body the import then replaces was never verified: fallback.
+
+    Its body is removed for the original's, so what it built is not what ships and the final check
+    compares the original with itself there. Read on the public `mango para lima`: its first revolve
+    turned the handle's bore solid, was counted `exact`, and the thread after it fell back, so the
+    import replaced that body and the verification passed (spec: lot 4 report).
+    """
+    if not replaced:
+        return
+    outputs = {f.ordinal: set(f.outputs) for f in ctx.design.features}
+    for row in result.features:
+        made = outputs.get(row.ordinal)
+        if row.status in ("exact", "inferred") and made and made <= replaced:
+            row.detail = (
+                f"{SUPERSEDED}: built {row.status}, then a later feature fell back and its body was "
+                "replaced by the original's, so what it built was never verified"
+            )
+            row.status = "fallback"
 
 
 def name_bodies(ctx: Context, result: ReplayResult) -> list[str]:

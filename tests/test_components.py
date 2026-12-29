@@ -267,7 +267,9 @@ PACKAGES = Path(os.environ.get("F3D2SC_PACKAGES", "~/.f3d2solidcraft/corpus/prop
 CORPUS_DIR = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios")).expanduser()
 
 
-def test_a_placed_component_builds_its_geometry_where_the_original_has_it(tools, corpus_design, tmp_path):
+def test_a_placed_component_builds_its_geometry_where_the_original_has_it(
+    tools, corpus_design, tmp_path, monkeypatch
+):
     """The whole point, measured against the original rather than against a number written down.
 
     `mango para lima`'s `File Handle` is placed at (-4.448, -2.309, 2.139) mm, and `Revolve 2` at
@@ -279,6 +281,12 @@ def test_a_placed_component_builds_its_geometry_where_the_original_has_it(tools,
     z 0..73 — the component's own coordinates — while the original's sits at z 2.139..75.139. The
     bodies matched in volume and sat 5 mm apart, which no body count would ever have reported.
     """
+    from test_revolve import _handle_region
+
+    from f3d2solidcraft.mappers import revolve
+
+    # Its profile is opaque among 3 regions (test_revolve); region 0, the handle, is given here.
+    monkeypatch.setattr(revolve, "_shaped_regions", _handle_region(revolve._shaped_regions))
     whole = corpus_design("mango para lima.f3d")
     design = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal in (1, 3)])
     step = original_step(tools.cadmpeg, Path(whole.source), tmp_path / "original.step")
@@ -289,7 +297,7 @@ def test_a_placed_component_builds_its_geometry_where_the_original_has_it(tools,
         ours = next(b for b in eng.measure()["bodies"] if b["name"] == built)
         eng.execute("file.insert_step", {"path": str(step), "name": "original"})
         theirs = next(b for b in eng.measure()["bodies"] if b["name"] == "File Handle" and b["name"] != built)
-    assert [r.status for r in result.features] == ["exact", "exact"]
+    assert [r.status for r in result.features] == ["exact", "inferred"]
     # The revolve is the first feature of this component: the original's body carries the whole
     # timeline after it, so the two share a box rather than a volume. The box is what placement is.
     for corner in ("min", "max"):

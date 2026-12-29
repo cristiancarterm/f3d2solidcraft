@@ -79,7 +79,9 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
     # Lot 3: 35 exact, 1 inferred, 13 fallback; 41 / 1 / 3 since the opaque joints and positions
     # condemn no body (4 failed: those four, which make none), every root under data cadmpeg 0.7.18
     # leaves out.
-    assert report["counts"] == {"exact": 41, "inferred": 1, "fallback": 3, "failed": 4, "skipped": 0}
+    # `Latch Extrude` (36) is built inferred, but a later feature falls back and the import replaces
+    # its body, so what it built is never verified: counted with the fallbacks since lot 4.
+    assert report["counts"] == {"exact": 41, "inferred": 0, "fallback": 4, "failed": 4, "skipped": 0}
     # The user's own feature names: 7 extrudes followed a parameter (5 under IR 10, named `Extrude N`);
     # 14 links since lot 3, which rebuilds more extrudes and links a second side and a start offset
     # (16 for a while: `Latch Extrude` was left built twice past the undo cap, see test_overlap_rollback);
@@ -98,13 +100,13 @@ def test_the_saved_mango_carries_its_sketch_dimensions_as_parameters(saved):
     # faces; the File Handle's (3) has 3 regions, the whole sketch turns its bore solid, and no set
     # gives the file's faces exactly, so it falls back and its body (with the bore) is the original's.
     # It was read as the whole sketch and reported exact until lot 4.
-    assert report["counts"] == {"exact": 11, "inferred": 1, "fallback": 12, "failed": 0, "skipped": 0}
-    statuses = {(f["ordinal"], f["tag"]): f["status"] for f in report["features"]}
-    assert (statuses[(3, "Revolve")], statuses[(6, "Revolve")], statuses[(7, "Thread")]) == (
-        "fallback",
-        "inferred",
-        "exact",
-    )
+    # The Collet's features (6 to 16) build, but a later one falls back and the import replaces the
+    # Collet's body, so none of them is verified: superseded, counted with the fallbacks.
+    assert report["counts"] == {"exact": 6, "inferred": 0, "fallback": 18, "failed": 0, "skipped": 0}
+    rows = {(f["ordinal"], f["tag"]): f for f in report["features"]}
+    assert rows[(3, "Revolve")]["status"] == "fallback"
+    assert rows[(6, "Revolve")]["detail"].startswith("superseded: built inferred")
+    assert rows[(7, "Thread")]["detail"].startswith("superseded: built exact")
     # 16 before 0.4.2: the typed dimensions add the point-to-point distances and the angles.
     assert len([x for x in linked if x[0] == "sketch"]) == 26
 

@@ -11,6 +11,7 @@ import math
 import pytest
 
 from f3d2solidcraft.mappers import MAPPERS, Unsupported
+from f3d2solidcraft.mappers import revolve as revolve_mapper
 from f3d2solidcraft.mappers.params import add_parameters
 from f3d2solidcraft.mappers.revolve import sketch_axis
 from f3d2solidcraft.model import Frame
@@ -114,39 +115,19 @@ def test_the_reader_reads_all_three_revolves_the_file_resolves(corpus_design):
     assert third.revolve.op == "cut"
 
 
-def test_a_revolve_of_the_whole_sketch_builds_the_body_it_declares(corpus_ctx):
-    """`Revolve 2` at ordinal 3, measured: the solid of revolution the file asks for.
+def test_an_opaque_profile_in_a_sketch_of_several_regions_is_not_the_whole_sketch(corpus_ctx):
+    """`Revolve 2` at ordinal 3 leaves its profile opaque within a sketch of 3 regions.
 
-    17835.322 mm³ turned about Z between z=0 and z=73, symmetric about the axis to 11.4258 mm — a
-    body of revolution and not a fragment of one. No warning: the profile is the whole sketch, so
-    there is no index to resolve and nothing to infer, which is why this is reported `exact` without
-    an oracle. Its output id is given the body's name, so the rest of the timeline can find it.
-
-    17835.322 on SolidCraft 0.40.1 against 17834.253 on 0.30.1: 0.006 % more, the same direction and
-    the same order as the sample's cylinder, whose analytic volume 0.40.1 hits to 1e-9 while 0.30.1
-    tessellated it 0.011 % under. For this profile no analytic value was worked out, so the claim
-    here is only that it moved the way a tessellation removed does (spec section 146).
+    Until lot 4 it was read as the whole sketch and reported `exact`: 17835.322 mm3, 3 faces, the
+    handle with its bore turned solid. Which regions Fusion turned is not in the file, no set of them
+    gives the file's faces exactly, and without an original to measure against it is refused.
     """
     with corpus_ctx(MANGO) as ctx:
         add_parameters(ctx)
         revolve = _revolves(ctx.design)[3]
         MAPPERS["Sketch"](_sketch_of(ctx, revolve), ctx)
-        assert MAPPERS["Revolve"](revolve, ctx) == []
-        name = ctx.body_names[revolve.outputs[0]]
-        body = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
-        assert body["volume_mm3"] == pytest.approx(17835.322, rel=1e-5)
-        # 22 on SolidCraft 0.40.1, 6 on 0.30.1 — and the 6 was the engine disagreeing with itself:
-        # on 0.30.1 `measure()` said 6 while `model.faces` listed 62, areas repeating in threes,
-        # tessellation patches. On 0.40.1 both say 22, all distinct. So 22 is this engine's B-rep
-        # face count; whether Fusion would split the surface of revolution the same way is not
-        # what this measures (spec section 146).
-        # 3 on SolidCraft 0.75.0 with CADIR 11 (cadmpeg 0.7.18), the volume unchanged to 1e-5.
-        assert body["faces"] == 3
-        assert body["bbox"]["min"][2] == pytest.approx(0.0, abs=0.01)
-        assert body["bbox"]["max"][2] == pytest.approx(73.0, abs=0.01)
-        for axis in (0, 1):
-            assert body["bbox"]["min"][axis] == pytest.approx(-11.4258, abs=0.001)
-            assert body["bbox"]["max"][axis] == pytest.approx(11.4258, abs=0.001)
+        with pytest.raises(Unsupported, match="opaque within a sketch of 3 regions"):
+            MAPPERS["Revolve"](revolve, ctx)
 
 
 def test_a_revolve_about_the_negative_axis_builds_its_body_too(corpus_ctx):
@@ -164,7 +145,9 @@ def test_a_revolve_about_the_negative_axis_builds_its_body_too(corpus_ctx):
         add_parameters(ctx)
         revolve = _revolves(ctx.design)[6]
         MAPPERS["Sketch"](_sketch_of(ctx, revolve), ctx)
-        assert MAPPERS["Revolve"](revolve, ctx) == []
+        # Opaque within a sketch of 2 regions: both together are the one set with the file's faces.
+        status, warnings = MAPPERS["Revolve"](revolve, ctx)
+        assert status == "inferred" and "regions [0, 1]" in warnings[0]
         name = ctx.body_names[revolve.outputs[0]]
         body = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
         assert body["volume_mm3"] == pytest.approx(17432.904, rel=1e-5)
@@ -251,7 +234,7 @@ def test_the_engine_cuts_with_a_revolve_when_it_is_given_a_target(tools):
         assert len(eng.body_names()) == 1
 
 
-def test_a_revolve_still_builds_when_its_component_is_placed(tools, corpus_design, tmp_path):
+def test_a_revolve_still_builds_when_its_component_is_placed(tools, corpus_design, tmp_path, monkeypatch):
     """The defect the placement work found: both revolves fell back the moment the component moved.
 
     `mango para lima`'s `File Handle` is placed at (-4.448, -2.309, 2.139) mm. While that placement
@@ -265,6 +248,9 @@ def test_a_revolve_still_builds_when_its_component_is_placed(tools, corpus_desig
     from f3d2solidcraft.engine import Engine
     from f3d2solidcraft.replay import replay
 
+    # The File Handle's revolve leaves its profile opaque among 3 regions (see above); region 0 is
+    # the handle without its bore, given here so the placement is what is measured.
+    monkeypatch.setattr(revolve_mapper, "_shaped_regions", _handle_region(revolve_mapper._shaped_regions))
     whole = corpus_design(MANGO)
     # The two revolves and the sketches they turn, which is all this needs: the features after them
     # build on bodies a fallback import condemns, and that is another test's subject.
@@ -283,7 +269,18 @@ def test_a_revolve_still_builds_when_its_component_is_placed(tools, corpus_desig
     )
     assert [(r.ordinal, r.status) for r in result.features] == [
         (1, "exact"),
-        (3, "exact"),
+        (3, "inferred"),
         (5, "exact"),
-        (6, "exact"),
+        (6, "inferred"),
     ]
+
+
+def _handle_region(shaped):
+    """`_shaped_regions` with the File Handle's sketch (3 regions) answered by region 0."""
+
+    def pick(ctx, rev, sketch_name, *rest):
+        if len(revolve_mapper.engine_profiles(ctx, sketch_name)) == 3:
+            return [0], ["region 0, the handle without its bore (given by the test)"]
+        return shaped(ctx, rev, sketch_name, *rest)
+
+    return pick
