@@ -14,7 +14,7 @@ from f3d2solidcraft.model import Feature
 
 @register("Mirror")
 @definition("pattern")
-def map_pattern(feature: Feature, ctx: Context) -> list[str]:
+def map_pattern(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
     """Build a mirror of bodies about the plane CADIR 11 resolves; refuse any other pattern by what is missing.
 
     Since lot 3 a mirror whose seed bodies were rebuilt and whose plane is resolved is built (`_mirror`):
@@ -192,7 +192,7 @@ def _of_features(feature: Feature, ctx: Context) -> list[str]:
     return warnings
 
 
-def _circular_faces(feature: Feature, ctx: Context) -> list[str]:
+def _circular_faces(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
     """A circular pattern of faces (a boss or a pocket): `solid.pattern.circular` with `faces`.
 
     The faces are found on the rebuilt body as an offset's are (`found_faces`), the axis is the one
@@ -226,6 +226,23 @@ def _circular_faces(feature: Feature, ctx: Context) -> list[str]:
         "name": feature.name,
     }
     warnings: list[str] = []
-    out = ctx.engine.execute("solid.pattern.circular", params)
+    try:
+        out = ctx.engine.execute("solid.pattern.circular", params)
+    except CommandRefused as exc:
+        maker = pattern.seed_face_maker
+        if maker is None or not ctx.timeline_of.get(maker):
+            raise
+        # The faces are exactly what one earlier feature made (reader, `_face_maker`): that feature is
+        # repeated instead, about the same axis, the same count over the same angle.
+        names = ctx.engine.timeline_names()
+        made = [names[e] for e in ctx.timeline_of[maker] if e in names]
+        params = {**{k: v for k, v in params.items() if k not in ("faces", "body")}, "features": made}
+        out = ctx.engine.execute("solid.pattern.circular", params)
+        warnings.append(
+            f"the engine would not repeat the faces ({exc.message}); the feature that made exactly those "
+            f"faces, {', '.join(made)}, is repeated instead"
+        )
+        name_outputs(feature, ctx, out, warnings)
+        return ("inferred", warnings)
     name_outputs(feature, ctx, out, warnings)
     return warnings

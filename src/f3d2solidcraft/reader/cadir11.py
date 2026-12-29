@@ -1020,6 +1020,58 @@ def _pattern(v: dict, values: _Values, before: dict) -> dict:
     }
 
 
+def _surface_key(state: dict, face: str) -> tuple | None:
+    """A face's surface as a comparable key, the same across states: a plane by its normal and offset,
+    a cylinder by its axis line and radius, a sphere by its centre and radius; None for any other."""
+    surface = _surface_of(state, face)
+    kind = surface["kind"]
+
+    def r(x: float) -> float:
+        return round(x, 4) + 0.0
+
+    if kind == "plane" and surface.get("origin") and surface.get("normal"):
+        n = surface["normal"]
+        sign = -1.0 if next(c for c in n if abs(c) > 1e-9) < 0 else 1.0
+        n = tuple(sign * c for c in n)
+        return (
+            kind,
+            tuple(r(c) for c in n),
+            r(sum(a * b for a, b in zip(n, surface["origin"], strict=True))),
+        )
+    if kind == "cylinder" and surface.get("origin") and surface.get("axis") and surface.get("radius"):
+        a = surface["axis"]
+        sign = -1.0 if next(c for c in a if abs(c) > 1e-9) < 0 else 1.0
+        a = tuple(sign * c for c in a)
+        o = surface["origin"]
+        along = sum(x * y for x, y in zip(o, a, strict=True))
+        foot = tuple(x - along * y for x, y in zip(o, a, strict=True))
+        return (kind, tuple(r(c) for c in a), tuple(r(c) for c in foot), r(surface["radius"]))
+    if kind == "sphere" and surface.get("center") and surface.get("radius"):
+        return (kind, tuple(r(c) for c in surface["center"]), r(surface["radius"]))
+    return None
+
+
+def _face_maker(seed: dict, before: dict, history: list[tuple[str, dict, dict]]) -> str | None:
+    """The earlier feature that made exactly the seed faces' surfaces and nothing else, or None.
+
+    A pattern of faces the engine refuses (a hole through a curved wall) is the pattern of the feature
+    that cut them, when that feature's only new surfaces are those faces': the surfaces its state after
+    holds that its state before does not. Read on a private design: the cut that made a hole of r 1.75
+    added that one cylinder, and the pattern copies that one face.
+    """
+    keys = [_surface_key(before, f) for f in seed.get("faces") or [] if f in before["faces"]]
+    if not keys or None in keys:
+        return None
+    wanted = set(keys)
+    for ident, ahead, after in reversed(history):
+        new = {_surface_key(after, f) for f in after["faces"]} - {
+            _surface_key(ahead, f) for f in ahead["faces"]
+        }
+        if wanted & new:
+            return ident if new == wanted else None
+    return None
+
+
 def _seed_faces(seeds: dict, before: dict) -> dict:
     """A face seed, read as an offset's faces are: each face's surface in the input state and body."""
     faces = _resolved(seeds, "face") or []
@@ -1966,6 +2018,7 @@ def translate(doc: dict) -> dict:
     order = [i for i in _timeline(design) if i in raw]
     order += [i for i in raw if i not in order]
     features = []
+    history: list[tuple[str, dict, dict]] = []  # (feature id, state before, state after), in order
     defined: dict[str, dict] = {}
     # Each sketch's normal, as its plane resolves it: what an extrude to a point stops parallel to.
     normals = {
@@ -2005,6 +2058,13 @@ def translate(doc: dict) -> dict:
             ]
             if record["definition"].get("definition") == "revolve" and len(record["outputs"]) == 1:
                 record["definition"]["output_shape"] = _body_shape(after, record["outputs"][0])
+            if record["definition"].get("definition") == "pattern" and _dict(
+                record["definition"].get("faces")
+            ):
+                record["definition"]["faces"]["maker"] = _face_maker(
+                    _dict(record["definition"]["faces"]), before, history
+                )
+            history.append((ident, before, after))
             if record["definition"].get("definition") == "split_body":
                 record["definition"]["pieces"] = _split_pieces(record["definition"], record["outputs"], after)
             entry = topologies.setdefault(f"{ident}#input", {"id": f"{ident}#input", "input_of": ident})

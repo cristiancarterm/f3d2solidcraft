@@ -600,6 +600,7 @@ def _pattern(defn: dict) -> Pattern:
         seed_faces=tuple(str(f) for f in faces.get("faces") or [] if isinstance(f, str)),
         seed_face_surfaces=_surfaces(faces.get("surfaces")),
         seed_face_bodies=tuple(str(b or "") for b in faces.get("bodies") or []),
+        seed_face_maker=_item_of(faces.get("maker")),
         axis_origin=_vec3(axis.get("origin")),
         axis_direction=_vec3(axis.get("direction")),
         count=_number(pattern.get("count")),

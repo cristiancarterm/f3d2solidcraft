@@ -356,6 +356,9 @@ class Pattern:
     angle_param: str | None = None
     # The timeline items of the features a `features` seed repeats.
     seed_features: tuple[int, ...] = ()
+    # A face seed: the timeline item of the earlier feature whose only new surfaces are the seed
+    # faces' (CADIR 11 states), the feature to repeat where the engine will not repeat the faces.
+    seed_face_maker: int | None = None
 
 
 @dataclass(frozen=True)
