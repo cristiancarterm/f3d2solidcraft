@@ -826,7 +826,17 @@ def _revolve(defn: dict) -> Revolve:
             tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
         ),
         region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+        **_output_shape(defn.get("output_shape")),
     )
+
+
+def _output_shape(shape: object) -> dict:
+    """The output body's analytic face counts and cylinder radii, as `Revolve` keeps them."""
+    if not isinstance(shape, dict) or not isinstance(shape.get("kinds"), dict):
+        return {}
+    kinds = tuple(sorted((str(k), int(n)) for k, n in shape["kinds"].items() if isinstance(n, int)))
+    radii = tuple(float(r) for r in shape.get("cylinders") or [] if isinstance(r, (int, float)))
+    return {"output_kinds": kinds, "output_cylinders": tuple(sorted(radii))}
 
 
 def _sweep(defn: dict) -> Sweep:

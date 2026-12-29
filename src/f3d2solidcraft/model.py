@@ -486,6 +486,12 @@ class Revolve:
     trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
     trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
     region_count: int = 0
+    # The one body this revolve leaves, as the file's state after it has it (CADIR 11): how many
+    # faces of each analytic kind (plane, cone, torus, sphere) and the radius of each cylinder,
+    # `None` when the state gives no single output body. Freeform faces are not counted: kernels
+    # split them differently. What tells which regions an opaque profile turned.
+    output_kinds: tuple[tuple[str, int], ...] | None = None
+    output_cylinders: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

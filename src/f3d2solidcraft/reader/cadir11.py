@@ -1727,6 +1727,21 @@ def _sweep(v: dict, values: _Values, entities: dict, loops: dict, before: dict) 
 _SIDE_DUST = 1e-4
 
 
+# The face kinds counted to recognise a body; freeform faces are left out, kernels split them apart.
+SHAPE_KINDS = ("plane", "cone", "torus", "sphere")
+
+
+def _body_shape(state: dict, body: str) -> dict:
+    """A body of a state as its count of each analytic face kind and its cylinder radii."""
+    surfaces = [_surface_of(state, f) for f in state["faces"] if _body_of_face(state, f) == body]
+    return {
+        "kinds": {k: sum(1 for s in surfaces if s["kind"] == k) for k in SHAPE_KINDS},
+        "cylinders": [
+            s["radius"] for s in surfaces if s["kind"] == "cylinder" and s.get("radius") is not None
+        ],
+    }
+
+
 def _split_pieces(definition: dict, outputs: list[str], after: dict) -> list[dict]:
     """Each body a split by a plane leaves, with a point of it off the plane: what names its piece."""
     frame = _dict(_dict(_dict(definition.get("tool")).get("value")).get("frame"))
@@ -1988,6 +2003,8 @@ def translate(doc: dict) -> dict:
                 for b in after["bodies"]
                 if old.get(b) != new[b] and _dict(after["bodies"][b]).get("kind") != "wire"
             ]
+            if record["definition"].get("definition") == "revolve" and len(record["outputs"]) == 1:
+                record["definition"]["output_shape"] = _body_shape(after, record["outputs"][0])
             if record["definition"].get("definition") == "split_body":
                 record["definition"]["pieces"] = _split_pieces(record["definition"], record["outputs"], after)
             entry = topologies.setdefault(f"{ident}#input", {"id": f"{ident}#input", "input_of": ident})

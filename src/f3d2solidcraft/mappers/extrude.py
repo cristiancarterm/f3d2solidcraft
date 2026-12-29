@@ -402,6 +402,7 @@ def _trial(
     targets: list[str],
     scope: _Scope,
     then: Callable[[], None] | None = None,
+    command: str = "solid.extrude",
 ) -> tuple[float, float] | None:
     """Run the feature with this candidate, measure the body it affected, and undo it.
 
@@ -422,7 +423,7 @@ def _trial(
     try:
         with rolled_back(ctx.engine, depth):
             try:
-                out = ctx.engine.execute("solid.extrude", {**params, "name": "f3d2solidcraft trial"})
+                out = ctx.engine.execute(command, {**params, "name": "f3d2solidcraft trial"})
                 if then is not None:
                     # What a later feature does to the result before it is measured (the later cuts
                     # of `_added_inside_past_cuts`). Inside the same rollback, so it is undone with
@@ -995,8 +996,12 @@ def _infer_regions(
     extent: dict,
     operation: str,
     targets: list[str],
+    command: str = "solid.extrude",
 ) -> tuple[list[int], int, list[str]]:
     """The regions Fusion's opaque selection must have held, how many the sketch has, and warnings.
+
+    `command` is the feature's own (`solid.extrude`, or `solid.revolve` with its axis and angle in
+    `extent`), so each trial builds what the feature would.
 
     Each operation stands in a different relation to the original, so each gets its own criterion:
 
@@ -1011,7 +1016,12 @@ def _infer_regions(
     Every candidate is run as the feature itself, with its own operation and targets. Each criterion
     also returns the warnings that say how far its answer is from a measurement that chose.
     """
-    reversed_ = feature.extrude.reversed
+    # An extrude runs one way along its normal; a revolve's turn is in `extent` (axis and angle).
+    direction = (
+        {"direction": "negative" if feature.extrude.reversed else "positive"}
+        if feature.extrude is not None
+        else {}
+    )
     # Which reference body the file says this feature's output becomes: a proposal for the pairing
     # to confirm by measuring, never an answer on its own.
     declared = declared_reference(ctx.design, feature, ctx.oracle.bodies)
@@ -1065,7 +1075,7 @@ def _infer_regions(
             "sketch": sketch_name,
             "profiles": indexes,
             **extent,
-            "direction": "negative" if reversed_ else "positive",
+            **direction,
             "operation": operation,
             # The same as the apply below, so what a trial measures is the body the feature would
             # leave: a trial that splits where the apply fuses measures a different solid.
@@ -1073,7 +1083,7 @@ def _infer_regions(
         }
         if operation != "new":
             params["targets"] = targets
-        return _trial(ctx, params, targets if operation != "new" else [], scope)
+        return _trial(ctx, params, targets if operation != "new" else [], scope, command=command)
 
     if operation == "new" and (joins := _joined_later(ctx, feature)):
         picks, warnings = _mostly_inside(ctx, measure, total, scope)
@@ -1096,12 +1106,12 @@ def _infer_regions(
                 "sketch": sketch_name,
                 "profiles": indexes,
                 **extent,
-                "direction": "negative" if reversed_ else "positive",
+                **direction,
                 "operation": operation,
                 "touching": JOIN_TOUCHING,
                 "targets": targets,
             }
-            return _trial(ctx, params, targets, scope, then=apply_cuts)
+            return _trial(ctx, params, targets, scope, then=apply_cuts, command=command)
 
         picks, warnings = _added_inside_past_cuts(
             ctx, measure, measure_past, names, apply_cuts, targets[0], total, scope

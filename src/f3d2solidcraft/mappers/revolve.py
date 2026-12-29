@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import math
+from itertools import combinations
 
+from f3d2solidcraft.engine import CommandRefused, rolled_back
 from f3d2solidcraft.geometry import UnsupportedGeometry, _cross, boundary_polygon, profile_polygon
 from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.components import holder_of, world_transform
-from f3d2solidcraft.mappers.extrude import declared_regions, engine_profiles
+from f3d2solidcraft.mappers.extrude import _infer_regions, declared_regions, engine_profiles
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
 from f3d2solidcraft.mappers.params import follows
 from f3d2solidcraft.model import Feature, Frame, Vec3
+from f3d2solidcraft.oracle import OracleUnavailable
+from f3d2solidcraft.reader.cadir11 import SHAPE_KINDS
 
 _OPERATIONS = {"new_body": "new", "join": "join", "cut": "cut", "intersect": "intersect"}
 
@@ -114,8 +118,8 @@ def _profile_point(ctx: Context, rev, frame: Frame) -> Vec3:
 
 @register("Revolve")
 @definition("revolve")
-def map_revolve(feature: Feature, ctx: Context) -> list[str]:
-    """Rebuild a revolve whose profile is the whole sketch and whose axis is a world axis.
+def map_revolve(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
+    """Rebuild a revolve of a sketch's regions about an axis of its sketch.
 
     Measured over the corpus under cadmpeg 0.6.8, that is the only revolve the file resolves at all:
     2 of 5, both in `mango para lima`, both a full turn of a whole sketch into a new body about the
@@ -172,21 +176,32 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     if operation != "new" and not targets:
         raise no_target(ctx, operation)
     warnings: list[str] = []
-    # The whole sketch, which is what the `sketch` profile kind says and what the engine takes as
-    # `profiles: "all"`: no index to resolve and nothing to infer. Declared regions are translated by
-    # curve id, as an extrude's are, and refused when they cannot be. `exact` either way.
+    turn = {
+        "axis": axis,
+        "angle": follows(ctx, feature, "AlongAngle", math.degrees(rev.angle_rad) * sign, "deg")
+        or f"{math.degrees(rev.angle_rad) * sign:.10g} deg",
+    }
+    # Declared regions are translated by curve id, as an extrude's are, and refused when they cannot
+    # be. A `sketch` profile is a pick the file leaves opaque within the sketch: the whole sketch only
+    # when it holds one region. With several, which of them Fusion turned is not in the file: read
+    # as all of them, the public `mango para lima`'s first revolve turned its bore solid and was
+    # reported exact. They are measured against the original as an extrude's are: `inferred`.
     profiles: object = "all"
+    inferred = False
     if rev.profile_kind == "sketch_regions":
         sketch = ctx.design.sketches[rev.sketch]
         profiles, warnings = declared_regions(
             ctx, "revolve", rev, sketch, engine_profiles(ctx, sketch_name), warnings
         )
+    elif len(engine_profiles(ctx, sketch_name)) > 1:
+        profiles, warnings = _shaped_regions(ctx, rev, sketch_name, turn, operation, targets) or (
+            _measured_regions(ctx, feature, sketch_name, turn, operation, targets)
+        )
+        inferred = True
     params = {
         "sketch": sketch_name,
         "profiles": profiles,
-        "axis": axis,
-        "angle": follows(ctx, feature, "AlongAngle", math.degrees(rev.angle_rad) * sign, "deg")
-        or f"{math.degrees(rev.angle_rad) * sign:.10g} deg",
+        **turn,
         "operation": operation,
         "name": feature.name,
         "touching": JOIN_TOUCHING,
@@ -195,4 +210,126 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
         params["targets"] = targets
     out = ctx.engine.execute("solid.revolve", params)
     name_outputs(feature, ctx, out, warnings)
-    return warnings
+    return ("inferred", warnings) if inferred else warnings
+
+
+# Most regions whose every non-empty subset is built once to find the one whose body is the file's:
+# 2^6 - 1 = 63 revolves, each undone.
+MAX_SHAPED_REGIONS = 6
+# How close a cylinder's radius must be to the file's to count as the same face.
+RADIUS_DUST = 1e-3
+
+
+def _shaped_regions(
+    ctx: Context, rev, sketch_name: str, turn: dict, operation: str, targets: list[str]
+) -> tuple[list[int], list[str]] | None:
+    """The one set of regions whose revolve leaves the body the file's state after it holds, or None.
+
+    The file leaves the pick opaque but keeps the body the revolve made: how many planes, cones,
+    tori and spheres it has and each cylinder's radius (freeform faces are not counted: SolidCraft
+    splits a closed one where Fusion keeps it whole). Each subset of the sketch's regions is turned
+    and undone, and the one set that leaves that same body is the profile. Read on the public
+    `mango para lima`: its second revolve's sketch has 2 regions, region 0 alone lacks the file's
+    cone, both together give its 4 planes, its cone and its cylinders of r 6 and 9.
+    None when the file has no such body, the sketch has too many regions, or not exactly one set fits.
+    """
+    total = len(engine_profiles(ctx, sketch_name))
+    if rev.output_kinds is None or total > MAX_SHAPED_REGIONS:
+        return None
+    wanted = (dict(rev.output_kinds), rev.output_cylinders)
+    scored = []
+    for size in range(1, total + 1):
+        for subset in combinations(range(total), size):
+            shape = _turned_shape(ctx, sketch_name, list(subset), turn, operation, targets)
+            if shape is not None:
+                scored.append((shape_distance(shape, wanted), list(subset)))
+    scored.sort(key=lambda item: item[0])
+    # Only a set whose body is the file's on every count, and the only such set: a near miss is no
+    # answer. Read on the public `mango para lima`: on its first revolve the handle's region gives
+    # one cone more than Fusion's and the bore's two faces off, so neither is taken and it falls back.
+    if not scored or scored[0][0] != 0 or (len(scored) > 1 and scored[1][0] == 0):
+        return None
+    best = scored[0][1]
+    said = (
+        f"the file leaves the profile opaque within a sketch of {total} regions; regions {best} are "
+        "the one set whose revolve leaves the body the file has after it (each analytic face kind "
+        "counted, each cylinder radius)"
+    )
+    return best, [said]
+
+
+def _turned_shape(
+    ctx: Context, sketch_name: str, subset: list[int], turn: dict, operation: str, targets: list[str]
+) -> tuple[dict[str, int], tuple[float, ...]] | None:
+    """The analytic face counts and cylinder radii of the body this subset's revolve leaves."""
+    params = {
+        "sketch": sketch_name,
+        "profiles": subset,
+        **turn,
+        "operation": operation,
+        "name": "f3d2solidcraft trial",
+        "touching": JOIN_TOUCHING,
+    }
+    if operation != "new":
+        params["targets"] = targets
+    depth = ctx.engine.undo_depth()
+    with rolled_back(ctx.engine, depth):
+        try:
+            out = ctx.engine.execute("solid.revolve", params)
+        except CommandRefused:
+            return None
+        body = targets[0] if operation != "new" else (out.get("created_bodies") or [None])[0]
+        if body is None:
+            return None
+        faces = ctx.engine.query("model.faces", {"body": body}).get("faces") or []
+    kinds = {k: sum(1 for f in faces if f.get("surface_type") == k) for k in SHAPE_KINDS}
+    radii = sorted(
+        float(f["cylinder"]["radius"])
+        for f in faces
+        if f.get("surface_type") == "cylinder" and f.get("cylinder")
+    )
+    return kinds, tuple(radii)
+
+
+def shape_distance(a: tuple, b: tuple) -> int:
+    """How many analytic faces two bodies differ by: per kind, and per cylinder radius unmatched."""
+    kinds_a, radii_a = a
+    kinds_b, radii_b = b
+    apart = sum(abs(kinds_a.get(k, 0) - kinds_b.get(k, 0)) for k in SHAPE_KINDS)
+    left = list(radii_b)
+    for r in radii_a:
+        match = next((x for x in left if math.isclose(r, x, abs_tol=RADIUS_DUST)), None)
+        if match is None:
+            apart += 1
+        else:
+            left.remove(match)
+    return apart + len(left)
+
+
+def _measured_regions(
+    ctx: Context, feature: Feature, sketch_name: str, turn: dict, operation: str, targets: list[str]
+) -> tuple[list[int], list[str]]:
+    """The regions of a sketch the file leaves opaque, measured against the original."""
+    total = len(engine_profiles(ctx, sketch_name))
+    if ctx.oracle is None:
+        raise Unsupported(
+            f"the file leaves this revolve's profile opaque within a sketch of {total} regions, so "
+            "which of them Fusion turned is not in the file and there is no original to measure them against"
+        )
+    try:
+        picks, total, warnings = _infer_regions(
+            ctx, feature, sketch_name, turn, operation, targets, command="solid.revolve"
+        )
+    except OracleUnavailable as exc:
+        raise Unsupported(f"the original solid could not be measured: {exc}") from None
+    except Unsupported as exc:
+        raise Unsupported(
+            f"the file leaves this revolve's profile opaque within a sketch of {total} regions; no set "
+            f"of them leaves the body the file has after it on every face count, and measuring them "
+            f"against the original gave no answer: {exc}"
+        ) from None
+    said = (
+        f"the file leaves the profile opaque within a sketch of {total} regions, so {len(picks)} of "
+        "them were measured against the original"
+    )
+    return picks, [said, *warnings]

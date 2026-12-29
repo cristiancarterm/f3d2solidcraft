@@ -93,11 +93,18 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
 def test_the_saved_mango_carries_its_sketch_dimensions_as_parameters(saved):
     code, report, linked = saved("mango para lima.f3d")
     assert code == 0 and report["verification"]["ok"] is True
-    # 8 before threads were read: the Collet's M18x2.5 thread (ordinal 7) is cut, and the four
-    # features behind it no longer build on an import.
-    assert report["counts"] == {"exact": 13, "inferred": 0, "fallback": 11, "failed": 0, "skipped": 0}
+    # The Collet's M18x2.5 thread (ordinal 7) is cut. Both revolves leave their profile opaque
+    # within the sketch: the Collet's (6) is the one set of its 2 regions whose body has the file's
+    # faces; the File Handle's (3) has 3 regions, the whole sketch turns its bore solid, and no set
+    # gives the file's faces exactly, so it falls back and its body (with the bore) is the original's.
+    # It was read as the whole sketch and reported exact until lot 4.
+    assert report["counts"] == {"exact": 11, "inferred": 1, "fallback": 12, "failed": 0, "skipped": 0}
     statuses = {(f["ordinal"], f["tag"]): f["status"] for f in report["features"]}
-    assert statuses[(7, "Thread")] == "exact"
+    assert (statuses[(3, "Revolve")], statuses[(6, "Revolve")], statuses[(7, "Thread")]) == (
+        "fallback",
+        "inferred",
+        "exact",
+    )
     # 16 before 0.4.2: the typed dimensions add the point-to-point distances and the angles.
     assert len([x for x in linked if x[0] == "sketch"]) == 26
 
@@ -118,14 +125,15 @@ def test_the_saved_caja_fillets_and_chamfers_follow_their_parameters(saved):
 
 
 def test_the_saved_mango_revolves_follow_their_angle(saved):
-    """Both `Revolve 2` turn by their `AlongAngle`; the one revolved the other way carries the sign.
+    """The Collet's `Revolve 2` turns by its `AlongAngle`, revolved the other way: it carries the sign.
 
     `d21` and `d30` are plain numbers (`360.0 deg`), so they keep a `fusion_dN` of their own."""
     code, _report, linked = saved("mango para lima.f3d")
     assert code == 0
     # the stored name; IR 10 gave `Revolve 2`
     revolves = sorted(expression for source, feature, expression in linked if feature == "Revolve2")
-    assert revolves == ["-fusion_d30", "fusion_d21"]
+    # Only the Collet's revolve is built since lot 4 (the File Handle's falls back, see above).
+    assert revolves == ["-fusion_d30"]
 
 
 # --- 0.4.1: a model parameter that only restates the user's names is not a parameter of its own ---
