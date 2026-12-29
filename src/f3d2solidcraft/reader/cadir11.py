@@ -819,6 +819,14 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dic
     names = []
     for i, seed in enumerate(seeds):
         seed = _dict(seed)
+        pieces = _pieces(seed, before)
+        if pieces:
+            # One edge of the pick, split in the input state: every piece is rounded (read on a
+            # private design, the state after the chamfer has a face for each piece).
+            for edge, point in pieces:
+                names.append(edge)
+                entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+            continue
         resolved = [r for r in _list(seed.get("resolved")) if _tagged(r)[0] == "edge"]
         name = _tagged(resolved[0])[1] if len(resolved) == 1 else f"{fid}#edge{i}"
         names.append(name)
@@ -826,6 +834,22 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dic
         if len(resolved) == 1 and isinstance(point, dict):
             entry["edge_geometry"].append({"edge": name, "interior": point, "faces": []})
     return {"kind": "historical", "value": {"state": state, "edges": names}}
+
+
+def _pieces(seed: dict, before: dict) -> list[tuple[str, dict]]:
+    """The pieces of an edge a seed names that the input state holds split, with a point in each.
+
+    cadmpeg leaves such a seed unresolved for `multiple_candidates` and lists the candidates. Empty
+    unless every candidate is an edge of the state with a point to read.
+    """
+    resolution = _dict(seed.get("resolution"))
+    if resolution.get("reason") != "multiple_candidates":
+        return []
+    edges = [_tagged(c)[1] for c in _list(resolution.get("candidates")) if _tagged(c)[0] == "edge"]
+    points = [_edge_interior(before, e) if e in (before.get("edges") or {}) else None for e in edges]
+    if not edges or not all(points):
+        return []
+    return list(zip(edges, points))
 
 
 def _edges_of_faces(fid: str, seeds: list, topologies: dict[str, dict], before: dict) -> dict:

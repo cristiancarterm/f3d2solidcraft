@@ -1517,3 +1517,44 @@ def test_a_face_with_a_round_hole_gets_a_point_outside_the_true_hole():
     }
     point = _face_profile(state, "f")["point"]
     assert 10.0 < math.hypot(point[0], point[1]) < 20.5
+
+
+def test_an_edge_split_in_the_input_state_is_every_piece_of_it():
+    """Read on a private design: a chamfer seed cadmpeg resolves to two candidate edges (the edge
+    split by a notch cut later in the sketch), and the state after the chamfer has a face for each
+    piece: 9 new faces for 8 seeds."""
+    seen = {
+        "target": {"kind": "native", "value": {}},
+        "witness": {"point": {"x": 5.0, "y": 0.0, "z": 3.0}, "curves": []},
+        "resolved": [{"kind": "edge", "value": "e0"}],
+    }
+    split = {
+        "target": {"kind": "native", "value": {}},
+        "resolution": {
+            "kind": "unresolved",
+            "reason": "multiple_candidates",
+            "candidates": [{"kind": "edge", "value": "e1"}, {"kind": "edge", "value": "e2"}],
+        },
+    }
+    picks = {"kind": "rule", "value": {"terms": [{"rule": {"kind": "explicit"}, "seeds": [seen, split]}]}}
+    chamfer = {
+        "sets": [
+            {
+                "edges": {"at": {"kind": "input"}, "picks": picks},
+                "size": {"kind": "distance", "value": literal(1.0)},
+            }
+        ]
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Chamfer", 1, 90), "Chamfer1", "chamfer", chamfer),
+        ],
+        geometry=_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    op = parse_cadir(doc).features[1].edge_op
+    assert op.edge_count == 3
+    assert sorted(op.edge_points) == sorted([(5.0, 0.0, 3.0), (10.0, 5.0, 3.0), (5.0, 10.0, 3.0)])
