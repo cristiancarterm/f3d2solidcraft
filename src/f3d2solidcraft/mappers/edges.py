@@ -299,6 +299,11 @@ def _one_at_a_time(feature: Feature, ctx: Context, body: str) -> str:
             # inference below no longer has. A wall clock charged it before (spec section 130).
             if ctx.oracle is not None:
                 ctx.oracle.charge()
+    if placed == 0:
+        # Every point refused alone too is no evidence about the body: a round too big for the faces
+        # beside its edge is refused the same way on the right body (read on a private design, a
+        # point right on the edge Fusion rounded). The engine's own reason above is what is known.
+        return f"; the engine refuses each of the {len(points)} point(s) on its own as well"
     if placed == len(points):
         return (
             f"; the engine places each of the {len(points)} points the file names on its own and "

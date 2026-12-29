@@ -189,3 +189,40 @@ def test_points_the_body_has_no_edge_at_are_refused_and_said_so(corpus_ctx):
         )
         with pytest.raises(Unsupported, match="the edges the file names were refused: .*no edge at"):
             MAPPERS["Fillet"](moved, ctx)
+
+
+def test_a_size_the_engine_refuses_on_every_edge_is_not_called_a_different_body(tools, tmp_path, monkeypatch):
+    """Read on a private design: one edge, a point right on it, and a round the engine finds "larger
+    than the faces beside its edges allow". Refused alone as well, which says nothing about the
+    body: the engine's reason is passed on instead of "this is not the body Fusion rounded". The
+    refusal is the design's, replayed here by the engine's own exception."""
+    from f3d2solidcraft.engine import CommandRefused, Engine
+    from f3d2solidcraft.mappers import Context
+    from f3d2solidcraft.mappers import edges as edges_module
+    from f3d2solidcraft.model import Design, EdgeOp, Feature
+
+    def refused(*args, **kwargs):
+        raise CommandRefused("solid.fillet", "the fillet is larger than the faces beside its edges allow")
+
+    monkeypatch.setattr(edges_module, "_apply", refused)
+    op = EdgeOp(kind="fillet", value=1.0, edge_count=1, edge_points=((5.0, 0.0, 0.0),))
+    fillet = Feature(
+        ordinal=1,
+        name="Fillet1",
+        tag="Fillet",
+        definition_kind="fillet",
+        suppressed=False,
+        outputs=("b",),
+        edge_op=op,
+    )
+    design = Design(source="", parameters=[], sketches={}, features=[fillet], bodies=[])
+    with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
+        eng.new_design()
+        body = eng.execute("solid.box", {"length": "10 mm", "width": "10 mm", "height": "10 mm"})[
+            "created_bodies"
+        ][0]
+        ctx = Context(eng, design, {}, {}, {}, {"b": body}, {})
+        built, why = edges_module._declared(fillet, ctx)
+    assert built is None
+    assert "not the body Fusion rounded" not in why
+    assert "refuses each of the 1 point(s) on its own as well" in why
