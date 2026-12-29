@@ -1452,10 +1452,40 @@ def _definition(
         return _delete_faces(v, before)
     if kind == "delete_bodies":
         return _delete_bodies(v)
+    if kind == "primitive":
+        return _primitive(v, values)
     # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the
     # parser sees an opaque definition and the conversion reports the feature (see the lot report for
     # the kinds and their spec sections).
     return {"definition": "native", "kind": kind or "unknown"}
+
+
+def _primitive(v: dict, values: _Values) -> dict:
+    """A primitive solid: its size and the placement CADIR 11 resolves for it (a cylinder only).
+
+    The size binds parameters (a cylinder's radius may be given as its diameter), and the placement
+    is the frame the solid stands in: a cylinder's base circle centred on its origin, its height
+    along its z axis. IR 10 gave the size and no placement at all.
+    """
+    shape, sv = _tagged(_dict(v.get("shape")))
+    sv = _dict(sv)
+    solid: dict = {"kind": shape or "unknown", "op": _operation(v.get("output"))}
+    if shape == "cylinder":
+        how, size = _tagged(sv.get("radius"))
+        across = values.number(size)
+        height = values.number(sv.get("height"))
+        solid.update(
+            radius=(across / 2 if how == "diameter" else across) if across is not None else None,
+            height=height,
+            radius_parameter=values.parameter(size)[0],
+            diameter=how == "diameter",
+            height_parameter=values.parameter(sv.get("height"))[0],
+        )
+    frame = _dict(_dict(v.get("placement")).get("resolved"))
+    origin, axis = _vec(frame.get("origin")), _vec(frame.get("z_axis"))
+    if origin is not None and axis is not None:
+        solid.update(base=[float(c) for c in origin], axis=[float(c) for c in axis])
+    return {"definition": "primitive", "solid": solid}
 
 
 def _timeline(design: dict) -> list[str]:

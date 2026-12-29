@@ -1344,3 +1344,36 @@ def test_a_side_to_a_face_reads_the_plane_its_pick_is_witnessed_on():
     )
     span["start"], span["end"] = face, {"kind": "amount", "value": param(7)}
     assert parse_cadir(doc).features[0].extrude.second_to_face_plane == ((0, 6, 0), (0, 1, 0))
+
+
+def test_a_primitive_cylinder_reads_its_size_parameters_and_its_resolved_placement():
+    axes = {
+        "x_axis": {"x": 1, "y": 0, "z": 0},
+        "y_axis": {"x": 0, "y": 0, "z": -1},
+        "z_axis": {"x": 0, "y": 1, "z": 0},
+    }
+    value = {
+        "shape": {
+            "kind": "cylinder",
+            "value": {"radius": {"kind": "diameter", "value": param(7)}, "height": param(8)},
+        },
+        "placement": {"inputs": [], "after": [], "resolved": {"origin": {"x": 1, "y": 2, "z": 3}, **axes}},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+    }
+    prim = fid("CylinderPrimitive", 1, 30)
+    doc = document(
+        [feature(prim, "Cylinder1", "primitive", value)], parameters=[parameter(8, "d8", 30.0, prim)]
+    )
+    f = parse_cadir(doc).features[0]
+    assert f.definition_kind == "primitive"
+    assert f.primitive == {
+        "kind": "cylinder",
+        "radius": 6.25,
+        "height": 30.0,
+        "base": [1.0, 2.0, 3.0],
+        "axis": [0.0, 1.0, 0.0],
+        "radius_parameter": "d7",
+        "diameter": True,
+        "height_parameter": "d8",
+        "op": "new_body",
+    }
