@@ -1630,6 +1630,54 @@ def _thread(v: dict, values: _Values, before: dict) -> dict:
     }
 
 
+def _sweep_path(selection: object, before: dict) -> dict:
+    """A sweep's path: sketch curves by entity id, or a chain of body edges by a point on each.
+
+    An edge is placed by its witness point (a point on it the file gives) and named with the body
+    it lies on in the input state; any other pick keeps the path's kind as `native`.
+    """
+    how, picks = _tagged(_dict(selection).get("picks"))
+    picks = [_dict(p) for p in _list(picks)] if how == "named" else []
+    targets = [_tagged(p.get("target")) for p in picks]
+    if picks and all(kind == "sketch_entity" and isinstance(ident, str) for kind, ident in targets):
+        return {"kind": "sketch_curves", "entities": [ident for _, ident in targets]}
+    edges = [
+        next((_tagged(r)[1] for r in _list(p.get("resolved")) if _tagged(r)[0] == "edge"), None)
+        for p in picks
+    ]
+    points = [_vec(_dict(p.get("witness")).get("point")) for p in picks]
+    if picks and all(edges) and all(points):
+        faces = {e: f for f in before["faces"] for e in _face_edges(before, f)}
+        return {
+            "kind": "edges",
+            "points": [list(p) for p in points],
+            "bodies": [_body_of_face(before, faces[e]) if e in faces else None for e in edges],
+        }
+    return {"kind": "native"}
+
+
+def _sweep(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
+    """A Sweep: its profile (sketch regions, read as an extrude's), its path, how far along the path
+    it runs each way, its orientation and guides, and the boolean it applies."""
+    extent = _dict(v.get("extent"))
+    output = _dict(v.get("output"))
+    boolean, bv = _tagged(output.get("boolean"))
+    controls = _dict(v.get("controls"))
+    return {
+        "definition": "sweep",
+        "profile": _profile(v.get("section"), entities, loops, before),
+        "path": _sweep_path(v.get("path"), before),
+        "along": values.number(extent.get("along")),
+        "against": values.number(extent.get("against")),
+        "orientation": _tagged(controls.get("orientation"))[0] or "unknown",
+        "other_controls": sorted(k for k in controls if k != "orientation"),
+        "guides": len(_list(v.get("guides"))),
+        "op": _operation(output),
+        "targets": (_resolved(_dict(bv).get("targets"), "body") or []) if boolean == "apply" else [],
+        "solid": _tagged(output.get("body"))[0] == "solid",
+    }
+
+
 # How far from a split's plane a point of a piece must lie to say which side the piece is on, in mm.
 _SIDE_DUST = 1e-4
 
@@ -1708,6 +1756,8 @@ def _definition(
         return _draft(v, values, before, defined)
     if kind == "thread":
         return _thread(v, values, before)
+    if kind == "sweep":
+        return _sweep(v, values, entities, loops, before)
     # CADIR 11's own opaque records: cadmpeg typed nothing, so no mapper can rebuild them.
     if kind in (None, "native", "unresolved"):
         return {"definition": "native", "kind": kind or "unknown"}

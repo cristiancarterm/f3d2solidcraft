@@ -36,6 +36,7 @@ from f3d2solidcraft.model import (
     SketchConstraint,
     SketchDimension,
     SketchEntity,
+    Sweep,
     Thread,
     TrimmedSegment,
 )
@@ -796,6 +797,37 @@ def _revolve(defn: dict) -> Revolve:
     )
 
 
+def _sweep(defn: dict) -> Sweep:
+    """A Sweep as the file states it: its profile's regions (as a revolve's), its path and controls."""
+    profile = _dict(defn.get("profile"))
+    value = _dict(profile.get("value"))
+    path = _dict(defn.get("path"))
+    trimmed = _trimmed_regions(value)
+    return Sweep(
+        profile_kind=str(profile.get("kind") or "unknown"),
+        sketch=_name(value.get("sketch")),
+        path_kind=str(path.get("kind") or "unknown"),
+        path_entities=tuple(str(e) for e in path.get("entities") or []),
+        path_points=tuple(p for p in (_vec3(q) for q in path.get("points") or []) if p is not None),
+        path_bodies=tuple(str(b or "") for b in path.get("bodies") or []),
+        along=_number(defn.get("along")),
+        against=_number(defn.get("against")),
+        orientation=str(defn.get("orientation") or "unknown"),
+        other_controls=tuple(str(c) for c in defn.get("other_controls") or []),
+        guides=int(defn.get("guides") or 0),
+        op=str(defn.get("op") or "unknown"),
+        targets=tuple(str(t) for t in defn.get("targets") or []),
+        solid=defn.get("solid") is True,
+        regions=_regions(value),
+        trimmed_regions=len(trimmed),
+        trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
+        region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+    )
+
+
 def _base_flange(defn: dict) -> BaseFlange:
     """The base flange recipe as the file states it: a profile, a thickness and a side.
 
@@ -1230,6 +1262,7 @@ def parse_records(data: dict) -> CadirParts:
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
                 draft=_draft(defn) if kind == "draft" else None,
                 thread=_thread(defn) if kind == "thread" else None,
+                sweep=_sweep(defn) if kind == "sweep" else None,
                 primitive=_dict(defn.get("solid")) if kind == "primitive" else None,
                 meshes=_meshes(defn) if kind == "mesh_base_feature" else (),
                 item=_item_of(f.get("id")),

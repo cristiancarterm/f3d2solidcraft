@@ -604,6 +604,32 @@ class Thread:
 
 
 @dataclass(frozen=True)
+class Sweep:
+    """A Sweep: a sketch profile moved along a path of sketch curves or of a body's edges."""
+
+    profile_kind: str  # sketch_regions | ...
+    sketch: str | None
+    path_kind: str  # sketch_curves | edges | native
+    path_entities: tuple[str, ...]  # sketch_curves: the entity ids, as the file picks them
+    path_points: tuple[Vec3, ...]  # edges: a point on each edge
+    path_bodies: tuple[str, ...]  # edges: the body each edge lies on in the input state
+    along: float | None  # how far along the path it runs, as a fraction of it (1: the whole path)
+    against: float | None  # and the other way from the profile
+    orientation: str  # follow_path | ...
+    other_controls: tuple[str, ...]  # twist, scale and the like, which are not read
+    guides: int
+    op: str
+    targets: tuple[str, ...]
+    solid: bool
+    # A `sketch_regions` profile, read as an extrude's is (see `Extrude` for each field).
+    regions: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    trimmed_regions: int = 0
+    trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
+    trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
+    region_count: int = 0
+
+
+@dataclass(frozen=True)
 class Mesh:
     """A triangle mesh in the root's coordinates, millimetres: what a Fusion mesh base feature holds."""
 
@@ -649,6 +675,7 @@ class Feature:
     shell: Shell | None = None
     draft: Draft | None = None
     thread: Thread | None = None
+    sweep: Sweep | None = None
     primitive: dict | None = None
     meshes: tuple[Mesh, ...] = ()  # a mesh base feature: the meshes it holds
     parameters: tuple[str, ...] = ()
