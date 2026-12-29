@@ -695,32 +695,35 @@ def _trimmed_picks(
     return picks, warnings
 
 
-def _named_by_entities(ctx: Context, ex, profiles: list[dict], picks: list[int]) -> bool:
-    """Whether the file names each picked region by whole boundary entities that are its curves.
+def _by_entities(ctx: Context, ex, profiles: list[dict]) -> list[int] | None:
+    """The engine regions the file names by whole boundary entities, one for one, or None.
 
-    CADIR 11 lists, for a region an extrude picks, the entities of its outer ring and of its holes.
-    When those map to exactly the curves and holes of the engine regions picked, one for one, the
-    regions are the file's own and not the reading of an index. A fragment of an entity names part
-    of a curve, which a curve id cannot check: not counted.
+    CADIR 11 lists, for each region an extrude picks, the entities of its outer ring and of its
+    holes. A region is the file's own when exactly one engine region has those curves and those
+    holes. A fragment of an entity names part of a curve, which a curve id cannot check: None.
     """
     rings = [ring for pick in ex.region_picks for ring in (pick.outer, *pick.holes)]
-    if not ex.region_picks or len(picks) != len(ex.region_picks):
-        return False
-    if any(use.fragment_index is not None for ring in rings for use in ring):
-        return False
+    if not ex.region_picks or any(use.fragment_index is not None for ring in rings for use in ring):
+        return None
 
-    def curves(ring) -> frozenset[str]:
-        return frozenset(c for use in ring for c in ctx.curve_ids.get(use.entity, ()))
+    def curves(ring) -> frozenset[str] | None:
+        ids = [ctx.curve_ids.get(use.entity) for use in ring]
+        return frozenset(c for found in ids for c in found) if all(ids) else None
 
-    named = {(curves(p.outer), frozenset(curves(h) for h in p.holes)) for p in ex.region_picks}
-    built = {
-        (
-            frozenset(profiles[i].get("curves") or ()),
-            frozenset(frozenset(h) for h in profiles[i].get("holes") or ()),
-        )
-        for i in picks
-    }
-    return all(outer for outer, _ in named) and named == built
+    built = [
+        (frozenset(p.get("curves") or ()), frozenset(frozenset(h) for h in p.get("holes") or ()))
+        for p in profiles
+    ]
+    picks = []
+    for pick in ex.region_picks:
+        outer, holes = curves(pick.outer), [curves(h) for h in pick.holes]
+        if outer is None or None in holes:
+            return None
+        matches = [i for i, region in enumerate(built) if region == (outer, frozenset(holes))]
+        if len(matches) != 1 or matches[0] in picks:
+            return None
+        picks.append(matches[0])
+    return picks
 
 
 def declared_regions(
@@ -1699,35 +1702,43 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         profiles = engine_profiles(ctx, sketch_name)
         if ex.profile_kind == "sketch_regions":
             # The file declares these profiles — as loops, or as a trimmed boundary of entity
-            # segments — so they are translated rather than guessed, by curve id either way.
-            try:
-                picks, warnings = declared_regions(ctx, "extrude", ex, sketch, profiles, warnings)
-                named = _named_by_entities(ctx, ex, profiles, picks)
-            except Unsupported as untranslatable:
-                # The declared loops do not come back together from the engine's regions. That is
-                # the same mismatch the index path hits — the engine decomposes the sketch
-                # differently from the way the file lists its loops — and that path answers it by
-                # measuring rather than by refusing. Refusing here and measuring there was our own
-                # inconsistency, not a property of either kind: a region that cannot be translated
-                # is exactly as unresolved as an index that cannot, and the measurement is what
-                # either one has left. `inferred`, never `exact`, for the same reason.
-                if ctx.oracle is None:
-                    raise
-                try:
-                    picks, total, inferred_warnings = _measured(
-                        ctx, feature, sketch_name, extent, targets_named
-                    )
-                except Unsupported as exc:
-                    raise Unsupported(
-                        f"{untranslatable}; measuring the regions instead did not finish: {exc}",
-                        bodies=exc.bodies,
-                    ) from None
+            # segments — so they are translated rather than guessed, by curve id either way. Named
+            # by their boundary entities, one for one, they are the file's own regions: no polygon
+            # of chords is asked to confirm them.
+            picks = _by_entities(ctx, ex, profiles)
+            named = picks is not None
+            if named:
                 warnings.append(
-                    f"the loops the file declares could not be translated ({untranslatable}), so "
-                    f"{len(picks)} of {total} regions were measured against the original instead"
+                    f"{len(picks)} region(s) picked by the boundary entities the file names for them"
                 )
-                warnings.extend(inferred_warnings)
-                inferred = True
+            else:
+                try:
+                    picks, warnings = declared_regions(ctx, "extrude", ex, sketch, profiles, warnings)
+                except Unsupported as untranslatable:
+                    # The declared loops do not come back together from the engine's regions. That is
+                    # the same mismatch the index path hits — the engine decomposes the sketch
+                    # differently from the way the file lists its loops — and that path answers it by
+                    # measuring rather than by refusing. Refusing here and measuring there was our own
+                    # inconsistency, not a property of either kind: a region that cannot be translated
+                    # is exactly as unresolved as an index that cannot, and the measurement is what
+                    # either one has left. `inferred`, never `exact`, for the same reason.
+                    if ctx.oracle is None:
+                        raise
+                    try:
+                        picks, total, inferred_warnings = _measured(
+                            ctx, feature, sketch_name, extent, targets_named
+                        )
+                    except Unsupported as exc:
+                        raise Unsupported(
+                            f"{untranslatable}; measuring the regions instead did not finish: {exc}",
+                            bodies=exc.bodies,
+                        ) from None
+                    warnings.append(
+                        f"the loops the file declares could not be translated ({untranslatable}), so "
+                        f"{len(picks)} of {total} regions were measured against the original instead"
+                    )
+                    warnings.extend(inferred_warnings)
+                    inferred = True
         else:
             unresolved = _unresolvable(loops, targets, [float(p.get("area_mm2") or 0.0) for p in profiles])
             picks = None if unresolved else _picks_for(loops, targets)
