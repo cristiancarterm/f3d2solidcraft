@@ -22,6 +22,7 @@ from f3d2solidcraft.engine import BodyUnmeasurable, CommandRefused, Engine, Engi
 from f3d2solidcraft.fallback import apply_fallback, name_bodies, original_step
 from f3d2solidcraft.mappers import MAPPERS
 from f3d2solidcraft.mappers.components import reconcile_components
+from f3d2solidcraft.model import Design
 from f3d2solidcraft.oracle import Oracle, OracleUnavailable, PlacementsUnmeasurable
 from f3d2solidcraft.paint import paint_native
 from f3d2solidcraft.reader import read_design
@@ -159,6 +160,13 @@ def _in_engine(
         )
 
 
+def _unverified(design: Design) -> str:
+    """Why there was no original to compare with: a design with no solid has none to give."""
+    if not design.bodies:
+        return "the design holds no solid body (sketches or drawings only), so there is nothing to compare"
+    return "the original could not be read"
+
+
 def convert(
     f3d: Path,
     out: Path,
@@ -252,7 +260,7 @@ def convert(
             verification = (
                 compare(original, converted)
                 if original is not None
-                else Verification(unverified="the original could not be read")
+                else Verification(unverified=_unverified(design))
             )
             verification.rebuild_error = rebuild_error
             verification.placements_lost = placements_lost

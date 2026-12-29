@@ -1529,6 +1529,8 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # the reader after the half that was salvageable. All 4 `to_face` extrudes in the corpus have an
     # opaque profile, and all 4 used to be refused by it (spec section 104).
     if ex is None:
+        if feature.definition_kind == "native":
+            raise Unsupported("cadmpeg typed no definition for this extrude: it came back opaque")
         raise Unsupported("extrude profile kind missing")
     if ex.extent_kind not in ("one_sided", "two_sided"):
         raise Unsupported(f"extrude extent {ex.extent_kind}")
