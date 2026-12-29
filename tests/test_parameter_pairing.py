@@ -93,7 +93,11 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
 def test_the_saved_mango_carries_its_sketch_dimensions_as_parameters(saved):
     code, report, linked = saved("mango para lima.f3d")
     assert code == 0 and report["verification"]["ok"] is True
-    assert report["counts"] == {"exact": 8, "inferred": 0, "fallback": 16, "failed": 0, "skipped": 0}
+    # 8 before threads were read: the Collet's M18x2.5 thread (ordinal 7) is cut, and the four
+    # features behind it no longer build on an import.
+    assert report["counts"] == {"exact": 13, "inferred": 0, "fallback": 11, "failed": 0, "skipped": 0}
+    statuses = {(f["ordinal"], f["tag"]): f["status"] for f in report["features"]}
+    assert statuses[(7, "Thread")] == "exact"
     # 16 before 0.4.2: the typed dimensions add the point-to-point distances and the angles.
     assert len([x for x in linked if x[0] == "sketch"]) == 26
 
