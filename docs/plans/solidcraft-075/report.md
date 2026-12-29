@@ -46,6 +46,8 @@ changed wording and escaped the converter's regex; the reply then came back as a
 | lot 4 head `0fcd645`, upstream public files mounted | 524 | 0 | 9 (platform) |
 | lot 4 head `6146ab0`, plain | 381 | 0 | 157 |
 | lot 4 head `6146ab0`, upstream public files mounted | 529 | 0 | 9 (platform) |
+| lot 4 head `a5f0385`, plain | 383 | 0 | 157 |
+| lot 4 head `a5f0385`, upstream public files mounted | 531 | 0 | 9 (platform) |
 
 ## Owner's 36 designs (aggregate, coordinator's own rerun at `87606a5`)
 
@@ -110,11 +112,21 @@ matches body count, volume, bbox and faces, except 3 whose difference comes from
   threaded M12 is narrowed"); Fusion also grows them, so a thread whose face Fusion grows has no
   equivalent command. The pipe-thread class on a hole, dropped, gives a minor radius 0.16 mm off
   Fusion's. The refused draft is one face and is refused alone as well.
+- Alternative route for a refused circular pattern of faces (`a5f0385`): when the engine will not
+  repeat the faces (a hole through a curved wall closes into no pocket or boss), the reader finds
+  the earlier feature whose only new surfaces in the file's states are the seed faces', and the
+  pattern repeats that feature instead, marked inferred. On the one design concerned the result has
+  the file's own face census after the pattern; the body is still replaced later by a shell the
+  engine refuses (c), so it is not verified end to end.
 - cadmpeg main: the causes of the (a) roots are traced in the decoder (frame layouts, a prologue
-  form, T-spline joins and a face in another component are open items there; a second side left
-  unread and an in-sketch profile are feasible decoder changes). The build of cadmpeg main runs out
-  of the Docker VM's memory on this Mac; it is handed to a script the owner runs as the limited
-  account, so the bench on cadmpeg main and on the open upstream f3d PRs is still to run.
+  form, T-spline joins and a face in another component are open items there). The two thought
+  feasible were checked on the files before any branch: the "second side unread" is an extrude
+  whose start is an auxiliary selection the decoder keeps native (its DR-328), with no number or
+  lane to take; the in-sketch profile is a planar selection whose rings the decoder's own planar
+  resolver matches to no unique region (the in-plane resolver handles spatial sketches only). Both
+  need format knowledge or a diagnostic build first; no decoder branch was written. The build of
+  cadmpeg main runs out of the Docker VM's memory on this Mac; it and the bench on its output are
+  handed to scripts the owner runs as the limited account.
 - The region cap for inferring an opaque profile (29) is the converter's own, measured (spec
   sections 131, 152), now `convert --max-regions`; raised on the one design it stops, the search
   then fails on the engine's boolean of the original (c).
