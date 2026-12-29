@@ -260,7 +260,10 @@ def _shell(
         # rather than picking (the same rule `_state_bodies` follows for a feature named twice).
         if isinstance(faces, list) and len(faces) == 1 and isinstance(faces[0], str):
             points = known.get(faces[0], ())
-    return Shell(thickness, bool(defn.get("outward")), points)
+        closed = faces == []
+    else:
+        closed = False
+    return Shell(thickness, bool(defn.get("outward")), points, closed=closed)
 
 
 def _state_bodies(model: dict) -> dict[str, int]:

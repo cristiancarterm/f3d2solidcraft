@@ -1377,3 +1377,20 @@ def test_a_primitive_cylinder_reads_its_size_parameters_and_its_resolved_placeme
         "height_parameter": "d8",
         "op": "new_body",
     }
+
+
+def test_a_shell_that_removes_no_face_is_closed_and_one_whose_faces_are_opaque_is_not():
+    thickness = {"kind": "offsets", "inside": literal(2.0)}
+    none = {
+        "removed": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": []}},
+        "thickness": thickness,
+    }
+    s = parse_cadir(document([feature(fid("Shell", 1, 80), "Shell1", "shell", none)])).features[0].shell
+    assert s.closed is True
+    pick = {"target": {"kind": "native", "value": {}}}
+    opaque = {
+        "removed": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}},
+        "thickness": thickness,
+    }
+    s = parse_cadir(document([feature(fid("Shell", 1, 80), "Shell1", "shell", opaque)])).features[0].shell
+    assert (s.closed, s.bounding_points) == (False, ())

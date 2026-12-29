@@ -105,12 +105,31 @@ def _pick(ctx: Context, body: str, axis: int, where: float) -> dict:
     )
 
 
+def _closed(feature: Feature, ctx: Context, spec) -> list[str]:
+    """A shell that removes no face: the body hollowed into a closed wall of that thickness.
+
+    Inward, as the open shells are measured to be (below): the outside of the body is unchanged.
+    """
+    body = _body_for(feature, ctx)
+    try:
+        ctx.engine.execute(
+            "solid.shell",
+            {"faces": [], "thickness": f"{spec.thickness_mm} mm", "direction": "inside", "body": body},
+        )
+    except CommandRefused as exc:
+        raise Unsupported(f"the engine cannot hollow {body!r} into a closed wall: {exc.message}") from None
+    said = "no face is removed: the body is hollowed into a closed wall, built inward"
+    return [said, "the file's `outward` flag was not used"] if spec.outward else [said]
+
+
 @register("Shell")
 @definition("shell")
 def map_shell(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
     spec = feature.shell
     if spec is None:
         raise Unsupported("the file does not give this shell's thickness")
+    if spec.closed:
+        return _closed(feature, ctx, spec)
     if not spec.bounding_points:
         raise Unsupported(
             "the file names this shell's removed faces as an opaque operand group, so which faces "

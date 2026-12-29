@@ -547,6 +547,8 @@ class Shell:
     thickness_mm: float
     outward: bool
     bounding_points: tuple[tuple[float, float, float], ...] = ()
+    # The file names an empty set of removed faces: Fusion hollows the body into a closed wall.
+    closed: bool = False
 
 
 @dataclass(frozen=True)

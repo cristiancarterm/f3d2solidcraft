@@ -1318,7 +1318,15 @@ def _shell(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -
     with an edge whose point cannot be read gets none, as IR 10 gave none without geometry for all.
     """
     thickness, outward = _thickness(v.get("thickness"), values)
-    faces = _resolved(v.get("removed"), "face") or []
+    faces = _resolved(v.get("removed"), "face")
+    if faces is None:
+        # A removed face the file does not resolve is not the same as no face removed at all.
+        return {
+            "definition": "shell",
+            "thickness": thickness,
+            "outward": outward,
+            "removed_faces": {"kind": "native"},
+        }
     state = f"{fid}#input"
     entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
     entry.setdefault("edge_geometry", [])
