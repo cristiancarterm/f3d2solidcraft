@@ -153,6 +153,10 @@ class Extrude:
     # side stops at, when it is one.
     to_face_plane: tuple[Vec3, Vec3] | None = None
     second_to_face_plane: tuple[Vec3, Vec3] | None = None
+    # A curved face the first side stops at (CADIR 11): its surface (`kind` and the fields that
+    # identify it, as `FaceMotion.face_surfaces`) and the body it lies on in the input state.
+    to_face_surface: dict | None = None
+    to_face_body: str | None = None
     distance_param: str | None = None  # Fusion parameter name driving the distance
     # A two-sided extent's second side, the one against the direction: where it stops, how far, and
     # the parameter that drives it. `none` for a one-sided extent.
@@ -527,6 +531,9 @@ class EdgeOp:
     # `solid.fillet` takes exactly a point on each edge, so where this is filled there is nothing to
     # search for (spec section 107). Empty when the file resolves no edge, or only some of them.
     edge_points: tuple[Vec3, ...] = ()
+    # The body each of those edges lies on in the input state (CADIR 11), where the file says for
+    # every one: a set across several bodies is one command per body.
+    edge_bodies: tuple[str, ...] = ()
     # A two-distance chamfer (CADIR 11 `distances`): the second distance, whether the faces swap,
     # and the parameter driving each distance where the file names one.
     distance2: float | None = None

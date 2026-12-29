@@ -674,7 +674,7 @@ def _segments(ring: list[dict], entities: dict) -> list[dict]:
 # --- features -------------------------------------------------------------------------------------
 
 
-def _limit(limit: object, values: _Values, normal: tuple | None = None) -> dict:
+def _limit(limit: object, values: _Values, normal: tuple | None = None, before: dict | None = None) -> dict:
     """One side's limit. A point is where the plane through it parallel to the sketch (`normal`) is:
     a `to_face` at that plane, which is what an extrude to a point stops at."""
     kind, value = _tagged(limit)
@@ -695,13 +695,38 @@ def _limit(limit: object, values: _Values, normal: tuple | None = None) -> dict:
         # The target face is named by a selection whose pick carries a surface witness: its plane is
         # what the extrude stops at (the history-state edges IR 10 gave are not in CADIR 11).
         plane = _witness_plane(_dict(value).get("target"))
-        return {"kind": "to_face", "plane": plane} if plane is not None else {"kind": "to_face"}
+        if plane is not None:
+            return {"kind": "to_face", "plane": plane}
+        # A curved face: its surface as the witness gives it and the body it lies on in the input
+        # state, so the mapper finds it on the rebuilt body and stops at it.
+        curved = _witness_face(_dict(value).get("target"), before)
+        return {"kind": "to_face", **curved} if curved is not None else {"kind": "to_face"}
     if kind == "to_point":
         point = _vec(_dict(value).get("resolved"))
         if point is None or normal is None:
             return {"kind": "to_point"}
         return {"kind": "to_face", "plane": {"origin": list(point), "normal": list(normal)}}
     return {"kind": kind or "unknown"}
+
+
+def _witness_face(selection: object, before: dict | None) -> dict | None:
+    """The one face a selection resolves in the input state, as `_surface_of` reads it, and the
+    body it lies on; None when it resolves to anything else or its surface is not a cylinder or a
+    sphere (the surfaces `found_faces` finds without a point)."""
+    how, picks = _tagged(_dict(selection).get("picks"))
+    if how != "named" or len(_list(picks)) != 1 or before is None:
+        return None
+    resolved = [_tagged(r) for r in _list(_dict(_list(picks)[0]).get("resolved"))]
+    faces = [value for kind, value in resolved if kind == "face"]
+    if len(faces) != 1 or faces[0] not in before["faces"]:
+        return None
+    surface = _surface_of(before, faces[0])
+    if surface["kind"] not in ("cylinder", "sphere") or None in surface.values():
+        return None
+    return {
+        "surface": {k: list(v) if isinstance(v, tuple) else v for k, v in surface.items()},
+        "body": _body_of_face(before, faces[0]),
+    }
 
 
 def _witness_plane(selection: object) -> dict | None:
@@ -729,12 +754,12 @@ def _extrude(
     span, sv = _tagged(v.get("span"))
     sv = _dict(sv)
     if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
-        extent = {"kind": "one_sided", "side": {"termination": _limit(sv.get("end"), values, normal)}}
+        extent = {"kind": "one_sided", "side": {"termination": _limit(sv.get("end"), values, normal, before)}}
     elif span == "between":
         extent = {
             "kind": "two_sided",
-            "first": {"termination": _limit(sv.get("end"), values, normal)},
-            "second": {"termination": _limit(sv.get("start"), values, normal)},
+            "first": {"termination": _limit(sv.get("end"), values, normal, before)},
+            "second": {"termination": _limit(sv.get("start"), values, normal, before)},
         }
     elif span == "symmetric" and sv.get("measure") == "per_side":
         # The same amount on each side of the plane: two sides that follow one parameter. Measured in
@@ -829,6 +854,7 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dic
     state = f"{fid}#input"
     entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
     entry.setdefault("edge_geometry", [])
+    owners = _edge_owners(before)
     names = []
     for i, seed in enumerate(seeds):
         seed = _dict(seed)
@@ -838,14 +864,18 @@ def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dic
             # private design, the state after the chamfer has a face for each piece).
             for edge, point in pieces:
                 names.append(edge)
-                entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+                entry["edge_geometry"].append(
+                    {"edge": edge, "interior": point, "faces": [], "body": owners.get(edge)}
+                )
             continue
         resolved = [r for r in _list(seed.get("resolved")) if _tagged(r)[0] == "edge"]
         name = _tagged(resolved[0])[1] if len(resolved) == 1 else f"{fid}#edge{i}"
         names.append(name)
         point = _dict(seed.get("witness")).get("point")
         if len(resolved) == 1 and isinstance(point, dict):
-            entry["edge_geometry"].append({"edge": name, "interior": point, "faces": []})
+            entry["edge_geometry"].append(
+                {"edge": name, "interior": point, "faces": [], "body": owners.get(name)}
+            )
     return {"kind": "historical", "value": {"state": state, "edges": names}}
 
 
@@ -885,8 +915,11 @@ def _edges_of_faces(fid: str, seeds: list, topologies: dict[str, dict], before: 
     state = f"{fid}#input"
     entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
     entry.setdefault("edge_geometry", [])
+    owners = _edge_owners(before)
     for edge, point in zip(edges, points):
-        entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+        entry["edge_geometry"].append(
+            {"edge": edge, "interior": point, "faces": [], "body": owners.get(edge)}
+        )
     return {"kind": "historical", "value": {"state": state, "edges": edges}}
 
 
@@ -1374,6 +1407,18 @@ def _witnessed_face(state: dict, witness: object) -> str | None:
 
 def _cross3(a, b) -> tuple[float, float, float]:
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _edge_owners(state: dict) -> dict[str, str]:
+    """The body each edge of a state lies on, through the coedges that use it and their faces."""
+    owners: dict[str, str] = {}
+    for coedge in _dict(state.get("coedges")).values():
+        edge, loop = _dict(coedge).get("edge"), _dict(coedge).get("owner_loop")
+        face = _dict(_dict(state.get("loops")).get(loop)).get("face")
+        body = _body_of_face(state, face) if isinstance(face, str) else None
+        if isinstance(edge, str) and body is not None:
+            owners.setdefault(edge, body)
+    return owners
 
 
 def _face_edges(state: dict, face: str) -> list[str]:

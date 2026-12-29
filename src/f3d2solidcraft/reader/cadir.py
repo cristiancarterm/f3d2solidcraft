@@ -215,6 +215,20 @@ def _edge_points(model: dict) -> dict[str, dict[str, tuple[float, float, float]]
     return found
 
 
+def _edge_bodies(model: dict) -> dict[str, dict[str, str]]:
+    """Per kernel history state, the body each edge with geometry lies on, where the file says."""
+    found: dict[str, dict[str, str]] = {}
+    for state in model.get("feature_input_topologies", []):
+        bodies = {
+            edge["edge"]: edge["body"]
+            for edge in state.get("edge_geometry") or []
+            if isinstance(edge.get("edge"), str) and isinstance(edge.get("body"), str)
+        }
+        if bodies:
+            found[state["id"]] = bodies
+    return found
+
+
 def _face_boundaries(model: dict) -> dict[str, dict[str, tuple[tuple[float, float, float], ...]]]:
     """Per kernel history state, the interior points of the edges that bound each face it names.
 
@@ -362,7 +376,9 @@ def _one_size(groups: list[dict]) -> dict | None:
 
 
 def _edge_op(
-    defn: dict, points: dict[str, dict[str, tuple[float, float, float]]] | None = None
+    defn: dict,
+    points: dict[str, dict[str, tuple[float, float, float]]] | None = None,
+    bodies: dict[str, dict[str, str]] | None = None,
 ) -> EdgeOp | None:
     """The Fillet/Chamfer spec, or None when it is absent or malformed: the feature stays unmapped."""
     kind = defn.get("definition")
@@ -378,6 +394,7 @@ def _edge_op(
     edges = _dict(group.get("edges"))
     count = None
     edge_points: tuple[tuple[float, float, float], ...] = ()
+    edge_bodies: tuple[str, ...] = ()
     if edges.get("kind") == "historical":
         value = _dict(edges.get("value"))
         ids = value.get("edges")
@@ -389,6 +406,9 @@ def _edge_op(
         known = (points or {}).get(value.get("state"), {})
         if count and all(isinstance(i, str) and i in known for i in ids):
             edge_points = tuple(known[i] for i in ids)
+            owners = (bodies or {}).get(value.get("state"), {})
+            if all(i in owners for i in ids):
+                edge_bodies = tuple(owners[i] for i in ids)
     if kind == "fillet":
         # cadmpeg 0.6.3 puts the fillet radius on the group itself; read a nested spec too, in case
         # another version moves it there (chamfer always uses the spec).
@@ -396,10 +416,18 @@ def _edge_op(
         if radius.get("kind") != "constant":
             return None
         value = _number(radius.get("radius"))
-        return EdgeOp("fillet", value, None, count, edge_points) if value is not None else None
+        return (
+            EdgeOp("fillet", value, None, count, edge_points, edge_bodies=edge_bodies)
+            if value is not None
+            else None
+        )
     if spec.get("kind") == "distance":
         distance = _number(spec.get("distance"))
-        return EdgeOp("chamfer", distance, None, count, edge_points) if distance is not None else None
+        return (
+            EdgeOp("chamfer", distance, None, count, edge_points, edge_bodies=edge_bodies)
+            if distance is not None
+            else None
+        )
     if spec.get("kind") == "distances":
         first, second = _number(spec.get("first")), _number(spec.get("second"))
         if first is None or second is None:
@@ -722,6 +750,10 @@ def _extrude(
         to_face_points=to_face,
         to_face_plane=_face_plane(termination),
         second_to_face_plane=_face_plane(second),
+        to_face_surface=_surfaces([termination.get("surface")])[0]
+        if isinstance(termination.get("surface"), dict)
+        else None,
+        to_face_body=_name(termination.get("body")),
         regions=_regions(value),
         trimmed_regions=len(trimmed),
         trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
@@ -1191,6 +1223,7 @@ def parse_records(data: dict) -> CadirParts:
         pool.sort()
     raw_features = sorted(model.get("features", []), key=lambda f: f["ordinal"])
     edge_points = _edge_points(model)
+    edge_bodies = _edge_bodies(model)
     face_boundaries = _face_boundaries(model)
     state_bodies = _state_bodies(model)
     state_faces = _state_faces(model)
@@ -1258,7 +1291,7 @@ def parse_records(data: dict) -> CadirParts:
                     if kind in ("move_face", "delete_faces")
                     else None
                 ),
-                edge_op=_edge_op(defn, edge_points),
+                edge_op=_edge_op(defn, edge_points, edge_bodies),
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
                 draft=_draft(defn) if kind == "draft" else None,
                 thread=_thread(defn) if kind == "thread" else None,

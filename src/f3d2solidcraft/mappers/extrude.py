@@ -21,6 +21,7 @@ from f3d2solidcraft.geometry import (
     profile_polygon,
 )
 from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, NoGeometry, Unsupported, definition, register
+from f3d2solidcraft.mappers.faces import found_faces
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
 from f3d2solidcraft.mappers.params import negated
 from f3d2solidcraft.model import Feature
@@ -340,6 +341,15 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     ex = feature.extrude
     if ex.extent_kind == "two_sided" and "through_all" not in (ex.termination, ex.second_termination):
         return _between(ctx, feature)
+    if ex.termination == "to_face" and ex.extent_kind == "one_sided" and ex.to_face_surface is not None:
+        # A curved face: `solid.extrude`'s `to` takes a point on it and stops each part of the
+        # profile where it meets that face (read on the engine: a disc of r 0.5 run up to a round of
+        # r 3 holds 16.0364 mm3, the round's own height over the disc).
+        _body, (point,), _count = found_faces(
+            ctx, (ex.to_face_surface,), (ex.to_face_body or "",), "extrude stops at", "solid.extrude"
+        )
+        said = f"to_face read as the {ex.to_face_surface.get('kind')} face it stops at, picked at {point}"
+        return {"to": point}, [said]
     if ex.termination == "to_face":
         reach = _to_face_distance(ctx, feature)
         distance = f"{reach:.10g} mm"
@@ -651,11 +661,11 @@ def _trimmed_picks(
             )
         wanted_holes = {frozenset(c for s in ring for c in ctx.curve_ids.get(s.entity, ())) for ring in rings}
         try:
-            described = polygon_area(boundary_polygon(sketch, boundary)) - sum(
-                polygon_area(boundary_polygon(sketch, ring)) for ring in rings
-            )
+            outer = boundary_polygon(sketch, boundary)
+            hole_polygons = [boundary_polygon(sketch, ring) for ring in rings]
         except UnsupportedGeometry as exc:
             raise Unsupported(str(exc)) from None
+        described = polygon_area(outer) - sum(polygon_area(h) for h in hole_polygons)
         matches = [
             i
             for i, p in enumerate(profiles)
@@ -678,6 +688,16 @@ def _trimmed_picks(
                 and isinstance(profiles[i].get("centroid_sketch"), list)
                 and math.dist(centre, profiles[i]["centroid_sketch"][:2]) <= reach
             ] or matches
+        if not matches:
+            own = wanted.union(*wanted_holes)
+            split = _split_trimmed(ctx, sketch, outer, hole_polygons, own, wanted_holes, profiles, described)
+            if split is not None and not set(split) & set(picks):
+                warnings.append(
+                    f"a trimmed boundary of {len(boundary)} entity segments, which other curves of the "
+                    f"sketch split, translated to regions {split}, {described:.3f} mm2"
+                )
+                picks.extend(split)
+                continue
         if len(matches) != 1:
             raise Unsupported(
                 f"the trimmed boundary's {len(wanted)} curve(s) match {len(matches)} of "
@@ -752,6 +772,62 @@ def _ring(sketch, ring) -> list[tuple[float, float]]:
     return polygon
 
 
+def _drawn_curves(ctx: Context, sketch) -> dict[str, list[tuple[float, float]]]:
+    """Points along every curve drawn for this sketch, by SolidCraft curve id (an entity drawn as
+    several curves gives each the whole entity's points)."""
+    by_id = {e.id: e for e in sketch.entities}
+    return {
+        curve: entity_points(by_id[entity])
+        for entity, curves in ctx.curve_ids.items()
+        if entity in by_id
+        for curve in curves
+    }
+
+
+def _split_trimmed(
+    ctx: Context,
+    sketch,
+    outer: list,
+    holes: list[list],
+    own: frozenset[str],
+    hole_curves: set[frozenset[str]],
+    profiles: list[dict],
+    described: float,
+) -> list[int] | None:
+    """The engine regions that make up a trimmed region other curves of the sketch split, or None.
+
+    A curve that lies wholly inside the file's region (inside its outer boundary, outside its
+    holes, touching either at most) splits it in the engine and not in the file's description. The
+    region is then the engine regions bounded only by its own curves and such inside curves, each
+    touching one inside curve at least (a piece bounded by the region's own curves alone lies
+    outside it: a corner a circle cuts off), taken only when their areas add up to the region's
+    and each hole of the file's region (`hole_curves`, by curve id) is a hole of one of them.
+    Read on a private design: a circle drawn between a rounded corner and the hole in it splits
+    the 5.435 mm2 the file names into 1.958 and 3.477.
+    """
+    drawn = _drawn_curves(ctx, sketch)
+
+    def within(point) -> bool:
+        if distance_to_ring(point, outer) > RING_ON and not point_in_polygon(point, outer):
+            return False
+        return not any(point_in_polygon(point, h) and distance_to_ring(point, h) > RING_ON for h in holes)
+
+    inside = {curve for curve, points in drawn.items() if curve not in own and all(within(q) for q in points)}
+    if not inside:
+        return None
+    allowed = own | inside
+    found = []
+    for i, p in enumerate(profiles):
+        curves = set(p.get("curves") or ()) | {c for h in p.get("holes") or () for c in h}
+        if curves and curves <= allowed and curves & inside:
+            found.append(i)
+    area = sum(float(profiles[i].get("area_mm2") or 0.0) for i in found)
+    kept = {frozenset(h) for i in found for h in profiles[i].get("holes") or ()}
+    if not found or not hole_curves <= kept:
+        return None
+    return found if math.isclose(area, described, rel_tol=PROFILE_TOLERANCE) else None
+
+
 def _split_by_others(ctx: Context, ex, pick, profiles: list[dict]) -> list[int] | None:
     """The engine regions that make up a picked ring another curve of the sketch splits, or None.
 
@@ -770,13 +846,7 @@ def _split_by_others(ctx: Context, ex, pick, profiles: list[dict]) -> list[int] 
     except UnsupportedGeometry:
         return None
     described = polygon_area(outer) - sum(polygon_area(h) for h in holes)
-    by_id = {e.id: e for e in sketch.entities}
-    drawn = {
-        curve: entity_points(by_id[entity])
-        for entity, curves in ctx.curve_ids.items()
-        if entity in by_id
-        for curve in curves
-    }
+    drawn = _drawn_curves(ctx, sketch)
 
     def reaches(curve: str) -> bool:
         points = drawn.get(curve)

@@ -34,7 +34,7 @@ from __future__ import annotations
 import math
 from itertools import combinations
 
-from f3d2solidcraft.engine import CommandRefused, EngineError, rolled_back
+from f3d2solidcraft.engine import CommandRefused, EngineError, roll_back, rolled_back
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.components import placed_point
 from f3d2solidcraft.mappers.params import follows, named_length
@@ -333,6 +333,9 @@ def _declared(feature: Feature, ctx: Context) -> tuple[list[str] | None, str | N
     op = feature.edge_op
     if not op.edge_points or op.angle_rad is not None:
         return None, None
+    per_body = _per_body(feature, ctx)
+    if per_body is not None:
+        return _declared_across(feature, ctx, per_body)
     body = _body_for(feature, ctx)
     depth = ctx.engine.undo_depth()
     try:
@@ -342,6 +345,43 @@ def _declared(feature: Feature, ctx: Context) -> tuple[list[str] | None, str | N
             pass
         return None, f"{exc}{_one_at_a_time(feature, ctx, body)}"
     return [f"{len(op.edge_points)} edges read from the file, with a point inside each one"], None
+
+
+def _per_body(feature: Feature, ctx: Context) -> dict[str, list[list[float]]] | None:
+    """The file's edge points by the rebuilt body each lies on, when they lie on more than one.
+
+    `solid.fillet` and `solid.chamfer` work on one body, and Fusion rounds edges of several bodies
+    in one feature: read on a private design, a fillet of 16 edges, 8 on each of two bodies, the
+    engine placing the 8 of the body it was given. None for a set on one body, or when the file
+    does not say for every edge, or a body is not rebuilt: the one-body path stands then.
+    """
+    op = feature.edge_op
+    if len(op.edge_bodies) != len(op.edge_points) or len(set(op.edge_bodies)) < 2:
+        return None
+    names = [ctx.body_names.get(body) for body in op.edge_bodies]
+    if not all(names):
+        return None
+    grouped: dict[str, list[list[float]]] = {}
+    for name, point in zip(names, op.edge_points, strict=True):
+        grouped.setdefault(name, []).append(list(placed_point(ctx, point)))
+    return grouped
+
+
+def _declared_across(
+    feature: Feature, ctx: Context, per_body: dict[str, list[list[float]]]
+) -> tuple[list[str] | None, str | None]:
+    """One command per body, all or none: a refusal on any body undoes the others."""
+    depth, timeline = ctx.engine.undo_depth(), ctx.engine.timeline_ids()
+    for body, points in per_body.items():
+        try:
+            _apply(ctx, feature, body, points)
+        except CommandRefused as exc:
+            roll_back(ctx.engine, depth, timeline)
+            return None, f"{exc} (on {body!r}, one of the {len(per_body)} bodies the file's edges lie on)"
+    counts = ", ".join(f"{len(points)} on {body!r}" for body, points in per_body.items())
+    return [
+        f"{len(feature.edge_op.edge_points)} edges read from the file, with a point inside each one: {counts}"
+    ], None
 
 
 def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:

@@ -1640,3 +1640,83 @@ def test_an_extrude_to_a_point_stops_at_the_plane_through_it_parallel_to_its_ske
     doc = document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks, span=span))])
     ex = parse_cadir(doc).features[1].extrude
     assert (ex.termination, ex.to_face_plane) == ("to_face", ((3.0, 4.0, 12.0), (0.0, 0.0, 1.0)))
+
+
+def test_an_extrude_to_a_curved_face_reads_its_surface_and_body_in_the_input_state():
+    # f8 lies on a cylinder of r 2 about z: no plane to stop at, so the side carries the cylinder
+    # and the body for the mapper to find the face on the rebuilt body.
+    geometry = _face_geometry()
+    geometry["surfaces"].append(
+        {
+            "id": "q",
+            "geometry": {
+                "kind": "solved",
+                "value": {"kind": "cylinder", "origin": _xyz(0, 0, 0), "axis": _xyz(0, 0, 1), "radius": 2.0},
+            },
+        }
+    )
+    face = {"target": {"kind": "native", "value": {}}, "resolved": [{"kind": "face", "value": "f8"}]}
+    end = {
+        "kind": "to_geometry",
+        "value": {"target": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [face]}}},
+    }
+    span = {"kind": "between", "start": {"kind": "at_origin"}, "end": end}
+    picks = [region([use(c) for c, _, _ in SQUARE])]
+    second = fid("Extrude", 2, 81)
+    doc = document(
+        [
+            sketch_feature(),
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(second, "Extrude2", "extrude", extrude(picks, span=span)),
+        ],
+        geometry=geometry,
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    ex = parse_cadir(doc).features[2].extrude
+    assert (ex.termination, ex.to_face_plane, ex.to_face_body) == ("to_face", None, "f3d:brep:entity#1")
+    assert ex.to_face_surface == {
+        "kind": "cylinder",
+        "origin": (0.0, 0.0, 0.0),
+        "axis": (0.0, 0.0, 1.0),
+        "radius": 2.0,
+    }
+
+
+def test_fillet_edges_name_the_body_each_lies_on_in_the_input_state():
+    # In `_face_geometry` the edges e0..e3 bound face f9, which lies on body 1.
+    seeds = [
+        {
+            "target": {"kind": "native", "value": {}},
+            "witness": {"point": _xyz(5, 0, 3)},
+            "resolved": [{"kind": "edge", "value": "e0"}],
+        },
+        {
+            "target": {"kind": "native", "value": {}},
+            "witness": {"point": _xyz(10, 5, 3)},
+            "resolved": [{"kind": "edge", "value": "e1"}],
+        },
+    ]
+    picks = {"kind": "rule", "value": {"terms": [{"rule": {"kind": "explicit"}, "seeds": seeds}]}}
+    fillet = {
+        "sets": [
+            {
+                "kind": "edges",
+                "edges": {"at": {"kind": "input"}, "picks": picks},
+                "section": {"size": {"kind": "radius", "value": param(7)}},
+            }
+        ]
+    }
+    doc = document(
+        [
+            feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+            feature(fid("Fillet", 1, 40), "Fillet1", "fillet", fillet),
+        ],
+        geometry=_face_geometry(),
+    )
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    op = parse_cadir(doc).features[1].edge_op
+    assert op.edge_bodies == ("f3d:brep:entity#1", "f3d:brep:entity#1")
