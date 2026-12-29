@@ -1394,3 +1394,20 @@ def test_a_shell_that_removes_no_face_is_closed_and_one_whose_faces_are_opaque_i
     }
     s = parse_cadir(document([feature(fid("Shell", 1, 80), "Shell1", "shell", opaque)])).features[0].shell
     assert (s.closed, s.bounding_points) == (False, ())
+
+
+def test_a_wire_body_a_feature_changes_is_not_one_of_its_outputs():
+    """Fusion keeps edges in wire bodies of their own; an extrude changes one beside its solid, and
+    pairing outputs with built bodies in order gave the solid's name to the wire."""
+    wire = {"id": "f3d:brep:saved-edge-body#2", "kind": "wire"}
+    geometry = {
+        "bodies": [wire, body(1)],
+        "regions": [{"id": "r0", "body": wire["id"]}, {"id": "r1", "body": "f3d:brep:entity#1"}],
+        "shells": [{"id": "s0", "region": "r0"}, {"id": "s1", "region": "r1"}],
+        "faces": [{"id": "f1", "shell": "s1", "surface": "x"}],
+    }
+    doc = document([feature(EXTRUDE_F, "Extrude1", "extrude", extrude([]))], geometry=geometry)
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    assert parse_cadir(doc).features[0].outputs == ("f3d:brep:entity#1",)

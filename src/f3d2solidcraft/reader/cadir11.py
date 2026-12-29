@@ -1629,7 +1629,13 @@ def translate(doc: dict) -> dict:
         after = states.at(ident)
         if after is not None:
             old, new = states.signatures(before), states.signatures(after)
-            record["outputs"] = [b for b in after["bodies"] if old.get(b) != new[b]]
+            # A wire body holds only edges Fusion keeps aside: never a body a later feature builds on,
+            # and listed among the outputs it took the name of the solid built beside it.
+            record["outputs"] = [
+                b
+                for b in after["bodies"]
+                if old.get(b) != new[b] and _dict(after["bodies"][b]).get("kind") != "wire"
+            ]
             entry = topologies.setdefault(f"{ident}#input", {"id": f"{ident}#input", "input_of": ident})
             entry["bodies"] = list(before["bodies"])
             entry["faces"] = list(before["faces"])
