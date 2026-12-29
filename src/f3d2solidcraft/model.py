@@ -549,6 +549,8 @@ class Shell:
     bounding_points: tuple[tuple[float, float, float], ...] = ()
     # The file names an empty set of removed faces: Fusion hollows the body into a closed wall.
     closed: bool = False
+    # A point inside each removed face (CADIR 11), when every one of them is planar.
+    face_points: tuple[tuple[float, float, float], ...] = ()
 
 
 @dataclass(frozen=True)

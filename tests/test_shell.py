@@ -103,8 +103,10 @@ def test_the_face_is_found_and_the_engine_builds_the_wall(corpus_design, tools, 
     # Re-measured on CADIR 11 (cadmpeg 0.7.18) and SolidCraft 0.75.0: the same face is found from
     # the same 8 points, the file now says the wall goes `inside` (IR 10 said `outward: true`), and
     # the engine builds it. The refusals of 0.30.1 to 0.43.0 quoted above are history.
-    assert warnings == [warnings[0]] and "the one face of the body in z = 22.0000" in warnings[0], warnings
-    assert "8 bounding edges share" in warnings[0], warnings
+    # Since the reader gives a point inside each removed face, that point picks the face, whatever
+    # plane it lies in; the plane of the 8 bounding edges is left for files that give no such point.
+    assert warnings == ["1 removed face(s) picked by a point inside each, built inward"], warnings
+    assert shell.shell.bounding_points and shell.shell.face_points
     assert len(bodies) == 1 and bodies[0]["volume_mm3"] > 0
 
 

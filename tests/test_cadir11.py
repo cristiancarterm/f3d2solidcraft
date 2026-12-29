@@ -885,6 +885,20 @@ def _face_geometry():
         + [{"id": "k9", "owner_loop": "l8", "edge": "e9"}],
         "edges": edges,
         "curves": [*lines, circle],
+        "surfaces": [
+            {
+                "id": "p",
+                "geometry": {
+                    "kind": "solved",
+                    "value": {
+                        "kind": "plane",
+                        "origin": _xyz(0, 0, 3),
+                        "normal": _xyz(0, 0, 1),
+                        "u_axis": _xyz(1, 0, 0),
+                    },
+                },
+            }
+        ],
     }
 
 
@@ -1426,3 +1440,11 @@ def test_a_feature_whose_state_the_file_gives_says_its_outputs_are_known():
         {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
     ]
     assert parse_cadir(doc).features[0].outputs_known is True
+
+
+def test_a_shell_gives_a_point_inside_each_planar_face_it_removes():
+    """The plane of the face's edges names a face only when it is the one face there; a point inside
+    the face names it whatever plane it lies in and however many faces share that plane."""
+    (point,) = _shell_on("f9").face_points
+    assert point[2] == pytest.approx(3.0) and 0.0 < point[0] < 10.0 and 0.0 < point[1] < 10.0
+    assert _shell_on("f7").face_points == ()

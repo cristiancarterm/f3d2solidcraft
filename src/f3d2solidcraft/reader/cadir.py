@@ -263,7 +263,9 @@ def _shell(
         closed = faces == []
     else:
         closed = False
-    return Shell(thickness, bool(defn.get("outward")), points, closed=closed)
+    inside = [_vec3(p) for p in defn.get("face_points") or []]
+    face_points = tuple(p for p in inside if p is not None) if all(inside) else ()
+    return Shell(thickness, bool(defn.get("outward")), points, closed=closed, face_points=face_points)
 
 
 def _state_bodies(model: dict) -> dict[str, int]:

@@ -1336,11 +1336,16 @@ def _shell(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -
         if edges and all(points):
             for edge, point in zip(edges, points):
                 entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": [face]})
+    # A point inside each removed face names it whatever plane it lies in and however many faces
+    # share that plane, which the plane of its edges does not; only when every face has one.
+    profiles = [_face_profile(before, face) for face in faces]
+    inside = [p["point"] for p in profiles if p is not None]
     return {
         "definition": "shell",
         "thickness": thickness,
         "outward": outward,
         "removed_faces": {"kind": "historical", "value": {"state": state, "faces": faces}},
+        "face_points": inside if faces and len(inside) == len(faces) else [],
     }
 
 
