@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from f3d2solidcraft.engine import CommandRefused
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.faces import found_faces
 from f3d2solidcraft.mappers.outputs import name_outputs
@@ -58,6 +59,8 @@ def map_pattern(feature: Feature, ctx: Context) -> list[str]:
         )
     if pattern.form == "circular" and pattern.seed_kind == "faces":
         return _circular_faces(feature, ctx)
+    if pattern.seed_kind == "features" and pattern.form in ("mirror", "circular"):
+        return _of_features(feature, ctx)
     if pattern.seed_kind != "bodies" or not pattern.seed_bodies:
         raise Unsupported(
             f"this {pattern.form} pattern takes its seed as {pattern.seed_kind!r}, which names no "
@@ -105,6 +108,50 @@ def _mirror(feature: Feature, ctx: Context) -> list[str]:
     }
     warnings: list[str] = []
     out = ctx.engine.execute("solid.mirror", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
+
+
+def _of_features(feature: Feature, ctx: Context) -> list[str]:
+    """A mirror or circular pattern that repeats features: the engine repeats them by their names.
+
+    Each copied feature is named in the timeline as the file names it, so the names are the file's;
+    the plane or the axis is the one CADIR 11 resolves, used as it is (a features pattern belongs to
+    the component its features are authored in, which is the one the replay has active).
+    """
+    pattern = feature.pattern
+    items = set(pattern.seed_features)
+    copied = [f.name for f in ctx.design.features if f.item in items]
+    if not items or len(copied) != len(items):
+        raise Unsupported("the file does not name, among its features, every feature this pattern repeats")
+    if pattern.form == "mirror":
+        if pattern.mirror_origin is None or pattern.mirror_normal is None:
+            raise Unsupported("the file resolves no plane for this mirror")
+        params = {
+            "features": copied,
+            "plane": {"origin": list(pattern.mirror_origin), "normal": list(pattern.mirror_normal)},
+            "name": feature.name,
+        }
+        command = "solid.mirror"
+    else:
+        if pattern.axis_origin is None or pattern.axis_direction is None:
+            raise Unsupported("the file resolves no axis for this circular pattern")
+        if pattern.count is None or pattern.angle_rad is None:
+            raise Unsupported("the file gives this circular pattern no count or no angle")
+        degrees = math.degrees(pattern.angle_rad)
+        params = {
+            "features": copied,
+            "axis": {"origin": list(pattern.axis_origin), "dir": list(pattern.axis_direction)},
+            "count": named_length(ctx, pattern.count_param, pattern.count, "") or round(pattern.count),
+            "angle": named_length(ctx, pattern.angle_param, degrees, "deg") or f"{degrees:.10g} deg",
+            "name": feature.name,
+        }
+        command = "solid.pattern.circular"
+    try:
+        out = ctx.engine.execute(command, params)
+    except CommandRefused as exc:
+        raise Unsupported(f"{command} refused to repeat {', '.join(copied)}: {exc.message}") from None
+    warnings: list[str] = []
     name_outputs(feature, ctx, out, warnings)
     return warnings
 

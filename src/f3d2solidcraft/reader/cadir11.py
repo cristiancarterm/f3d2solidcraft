@@ -919,7 +919,17 @@ def _pattern(v: dict, values: _Values, before: dict) -> dict:
     bodies = _resolved(seeds.get("bodies"), "body") or []
     # The layout resolves its own geometry where its construction states the resolved value.
     resolved = any(isinstance(part, dict) and part.get("resolved") for part in _dict(lv).values())
-    seed = {"kind": seeds.get("kind") or "unknown", "value": {"value": {"bodies": bodies}}}
+    # A feature seed names the features it repeats by their results.
+    how, picks = _tagged(_dict(seeds.get("features")).get("picks"))
+    copied = [
+        _tagged(_dict(p).get("target"))[1]
+        for p in (_list(picks) if how == "named" else [])
+        if _tagged(_dict(p).get("target"))[0] == "feature_result"
+    ]
+    seed = {
+        "kind": seeds.get("kind") or "unknown",
+        "value": {"value": {"bodies": bodies, "features": [f for f in copied if isinstance(f, str)]}},
+    }
     return {
         "definition": "pattern",
         "seeds": [seed],

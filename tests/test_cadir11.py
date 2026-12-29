@@ -1448,3 +1448,35 @@ def test_a_shell_gives_a_point_inside_each_planar_face_it_removes():
     (point,) = _shell_on("f9").face_points
     assert point[2] == pytest.approx(3.0) and 0.0 < point[0] < 10.0 and 0.0 < point[1] < 10.0
     assert _shell_on("f7").face_points == ()
+
+
+def test_a_pattern_seeded_by_features_names_the_features_it_copies():
+    def result(ident):
+        return {"target": {"kind": "feature_result", "value": ident}}
+
+    mirror = {
+        "seeds": {
+            "kind": "features",
+            "features": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [result(EXTRUDE_F)]}},
+        },
+        "layout": {
+            "kind": "mirror",
+            "value": {
+                "plane": {
+                    "inputs": [],
+                    "resolved": {"origin": _xyz(0, 0, 0), "normal": _xyz(1, 0, 0), "x_axis": _xyz(0, 1, 0)},
+                }
+            },
+        },
+        "instances": {"kind": "implicit", "value": []},
+    }
+    features = parse_cadir(
+        document(
+            [
+                feature(EXTRUDE_F, "Extrude1", "extrude", extrude([])),
+                feature(fid("Mirror", 1, 60), "Mirror1", "pattern", mirror),
+            ]
+        )
+    ).features
+    assert features[1].pattern.seed_kind == "features"
+    assert features[1].pattern.seed_features == (features[0].item,) == (30,)

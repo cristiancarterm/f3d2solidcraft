@@ -344,6 +344,8 @@ class Pattern:
     count_param: str | None = None
     angle_rad: float | None = None
     angle_param: str | None = None
+    # The timeline items of the features a `features` seed repeats.
+    seed_features: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
