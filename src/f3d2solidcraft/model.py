@@ -571,6 +571,9 @@ class Feature:
     suppressed: bool
     outputs: tuple[str, ...]
     sketch: str | None = None
+    # The file gives the state after this feature, so `outputs` is a reading and empty means it
+    # changed no body; without that state an empty `outputs` says nothing.
+    outputs_known: bool = False
     # True when `sketch` was not read from the file but worked out by `cadir`, because cadmpeg left
     # this feature untyped and so named no sketch for it. The mapper reports `inferred` for it.
     sketch_derived: bool = False

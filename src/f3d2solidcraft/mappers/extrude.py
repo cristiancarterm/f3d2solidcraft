@@ -18,7 +18,7 @@ from f3d2solidcraft.geometry import (
     profile_area,
     profile_polygon,
 )
-from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
+from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, NoGeometry, Unsupported, definition, register
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
 from f3d2solidcraft.mappers.params import negated
 from f3d2solidcraft.model import Feature
@@ -1543,6 +1543,11 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         if feature.definition_kind == "native":
             raise Unsupported("cadmpeg typed no definition for this extrude: it came back opaque")
         raise Unsupported("extrude profile kind missing")
+    if ex.op in ("join", "cut", "intersect") and feature.outputs_known and not feature.outputs:
+        # Fusion's own state after it is the state before it: whatever it was asked, it changed no
+        # body (measured on a private design whose every region would add material outside the
+        # finished body). Building it would add what Fusion did not.
+        raise NoGeometry(f"Fusion's state after this {ex.op} changes no body, so nothing is built")
     if ex.extent_kind not in ("one_sided", "two_sided"):
         raise Unsupported(f"extrude extent {ex.extent_kind}")
     if ex.extent_kind == "two_sided":

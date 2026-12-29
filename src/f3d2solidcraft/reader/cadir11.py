@@ -1631,6 +1631,7 @@ def translate(doc: dict) -> dict:
             old, new = states.signatures(before), states.signatures(after)
             # A wire body holds only edges Fusion keeps aside: never a body a later feature builds on,
             # and listed among the outputs it took the name of the solid built beside it.
+            record["outputs_known"] = True
             record["outputs"] = [
                 b
                 for b in after["bodies"]

@@ -1140,6 +1140,7 @@ def parse_records(data: dict) -> CadirParts:
                 definition_kind=kind if isinstance(kind, str) else "",
                 suppressed=bool(f.get("suppressed")),
                 outputs=outputs,
+                outputs_known=f.get("outputs_known") is True,
                 sketch=(
                     (defn.get("sketch") or {}).get("sketch")
                     if kind == "sketch"

@@ -1411,3 +1411,18 @@ def test_a_wire_body_a_feature_changes_is_not_one_of_its_outputs():
         {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
     ]
     assert parse_cadir(doc).features[0].outputs == ("f3d:brep:entity#1",)
+
+
+def test_a_feature_whose_state_the_file_gives_says_its_outputs_are_known():
+    geometry = {
+        "bodies": [body(1)],
+        "regions": [{"id": "r1", "body": "f3d:brep:entity#1"}],
+        "shells": [],
+        "faces": [],
+    }
+    doc = document([feature(EXTRUDE_F, "Extrude1", "extrude", extrude([]))], geometry=geometry)
+    assert parse_cadir(doc).features[0].outputs_known is False
+    doc["design"]["scopes"][0]["current"] = [
+        {"at": {"kind": "after", "value": {"kind": "feature", "value": EXTRUDE_F}}}
+    ]
+    assert parse_cadir(doc).features[0].outputs_known is True
