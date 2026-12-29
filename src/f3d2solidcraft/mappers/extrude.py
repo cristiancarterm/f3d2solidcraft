@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -225,11 +226,12 @@ def _two_sides(ex) -> None:
         ex.second_termination == "blind" and ex.second_length_mm is None
     ):
         raise Unsupported("the file gives a side of this two-sided extrude no length to build it to")
-    if ex.negated_side:
-        # One-sided, a negative parameter turns the extrude round and `direction` carries it; with
-        # two sides nothing in the corpus shows whether the side flips or the length goes negative.
+    if ex.backward_sides[0] != ex.backward_sides[1]:
+        # Both limits then lie on one side of the sketch plane, and whether Fusion builds between
+        # them or from the plane to the farther one is not measured.
         raise Unsupported(
-            "a side of this two-sided extrude binds a negated parameter, which no case measures"
+            "only one of its sides runs backward (a negative amount), so both limits of this "
+            "two-sided extrude lie on one side of its sketch plane"
         )
 
 
@@ -263,6 +265,25 @@ def _start_offset(ctx: Context, ex) -> tuple[str, list[str]]:
     return (negated(expression) if ex.reversed else expression), warnings
 
 
+def _swapped(feature: Feature) -> Feature:
+    """The same two-sided extrude stated the other way round: both its amounts are negative, so its
+    first limit lies against the direction and its second along it."""
+    ex = feature.extrude
+    turned = dataclasses.replace(
+        ex,
+        termination=ex.second_termination,
+        length_mm=ex.second_length_mm,
+        distance_param=ex.second_distance_param,
+        to_face_plane=ex.second_to_face_plane,
+        second_termination=ex.termination,
+        second_length_mm=ex.length_mm,
+        second_distance_param=ex.distance_param,
+        second_to_face_plane=ex.to_face_plane,
+        backward_sides=(False, False),
+    )
+    return dataclasses.replace(feature, extrude=turned)
+
+
 def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """How far `solid.extrude` is told to go: a distance, or through everything.
 
@@ -274,6 +295,8 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """
     if feature.extrude.termination == "through_all" and feature.extrude.extent_kind == "one_sided":
         return {"through_all": True}, []
+    if feature.extrude.extent_kind == "two_sided" and all(feature.extrude.backward_sides):
+        feature = _swapped(feature)
     ex = feature.extrude
     if ex.termination == "to_face":
         reach = _to_face_distance(ctx, feature)

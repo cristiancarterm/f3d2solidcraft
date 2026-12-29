@@ -678,6 +678,8 @@ def _limit(limit: object, values: _Values) -> dict:
             "length": abs(length) if length is not None else None,
             "parameter": name,
             "negated": negated,
+            # A negative amount, whatever the binding: the side runs against its own way.
+            "backward": length is not None and length < 0,
         }
     if kind == "through_all":
         return {"kind": "through_all"}

@@ -159,9 +159,10 @@ class Extrude:
     second_termination: str = "none"
     second_length_mm: float | None = None
     second_distance_param: str | None = None
-    # Whether a side binds the negation of its parameter. The one-sided path reads the sign off the
-    # parameter's value; a two-sided one has no rule for it yet, so the mapper refuses it.
-    negated_side: bool = False
+    # Whether each side's amount is negative (first, second), its binding and its parameter's value
+    # taken together: such a side runs against its own way. Both sides so is the same extrude with
+    # the sides swapped; one alone puts both limits on one side of the sketch plane.
+    backward_sides: tuple[bool, bool] = (False, False)
     # Where it starts: `profile_plane`, or `offset` by `start_offset_mm` the way the extrude runs,
     # driven by `start_offset_param` (its negation when `start_offset_negated`).
     origin_kind: str = "profile_plane"

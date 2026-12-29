@@ -634,7 +634,7 @@ def _extrude(
         second_termination=second.get("kind", "none"),
         second_length_mm=float(second_length) if second_length is not None else None,
         second_distance_param=second.get("parameter") if isinstance(second.get("parameter"), str) else None,
-        negated_side=bool(termination.get("negated")) or bool(second.get("negated")),
+        backward_sides=(termination.get("backward") is True, second.get("backward") is True),
         origin_kind=str(start.get("kind") or "unknown"),
         start_offset_mm=offset or 0.0,
         start_offset_param=start.get("parameter") if isinstance(start.get("parameter"), str) else None,

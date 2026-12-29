@@ -56,7 +56,7 @@ def test_a_side_through_everything_is_stated_as_such():
 @pytest.mark.parametrize(
     ("more", "said"),
     [
-        ({"negated_side": True}, "negated parameter"),
+        ({"backward_sides": (False, True)}, "only one of its sides runs backward"),
         ({"second_termination": "to_face"}, "no geometry for the face it stops at"),
         ({"second_length_mm": None}, "no length"),
     ],
@@ -138,3 +138,9 @@ def test_one_side_to_a_face_runs_along_the_direction():
         to_face_plane=((0.0, 0.0, 7.5), (0.0, 0.0, 1.0)),
     )
     assert _extent(_on_a_sketch(feature), feature)[0] == {"distance": "6.5 mm"}
+
+
+def test_two_sides_that_both_run_backward_are_the_same_extrude_with_the_sides_swapped():
+    """Both amounts negative: the first limit lies against the direction and the second along it."""
+    feature = _two_sided(backward_sides=(True, True))
+    assert _extent(_ctx(feature), feature) == ({"distance": "fusion_d2", "distance2": "fusion_d1"}, [])

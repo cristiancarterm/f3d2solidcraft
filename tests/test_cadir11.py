@@ -489,7 +489,7 @@ def test_a_two_sided_extrude_reads_both_sides_and_the_parameter_each_names():
         "d7",
     )
     assert (ex.second_termination, ex.second_length_mm, ex.second_distance_param) == ("blind", 3.0, "d8")
-    assert ex.negated_side is False
+    assert ex.backward_sides == (False, False)
     span["start"] = {"kind": "through_all"}
     span["end"] = {"kind": "amount", "value": {"kind": "negated", "value": pid(7)}}
     ex = parse_cadir(doc).features[0].extrude
@@ -498,8 +498,8 @@ def test_a_two_sided_extrude_reads_both_sides_and_the_parameter_each_names():
         None,
         None,
     )
-    # a side the file binds to the negation of its parameter: the sign is the reader's to report
-    assert (ex.length_mm, ex.distance_param, ex.negated_side) == (12.5, "d7", True)
+    # a side the file binds to the negation of its parameter runs the other way: the reader says so
+    assert (ex.length_mm, ex.distance_param, ex.backward_sides) == (12.5, "d7", (True, False))
 
 
 def test_an_extrude_that_starts_off_its_sketch_plane_reads_the_offset_and_its_parameter():
