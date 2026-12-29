@@ -674,7 +674,9 @@ def _segments(ring: list[dict], entities: dict) -> list[dict]:
 # --- features -------------------------------------------------------------------------------------
 
 
-def _limit(limit: object, values: _Values) -> dict:
+def _limit(limit: object, values: _Values, normal: tuple | None = None) -> dict:
+    """One side's limit. A point is where the plane through it parallel to the sketch (`normal`) is:
+    a `to_face` at that plane, which is what an extrude to a point stops at."""
     kind, value = _tagged(limit)
     if kind == "amount":
         length = values.number(value)
@@ -694,6 +696,11 @@ def _limit(limit: object, values: _Values) -> dict:
         # what the extrude stops at (the history-state edges IR 10 gave are not in CADIR 11).
         plane = _witness_plane(_dict(value).get("target"))
         return {"kind": "to_face", "plane": plane} if plane is not None else {"kind": "to_face"}
+    if kind == "to_point":
+        point = _vec(_dict(value).get("resolved"))
+        if point is None or normal is None:
+            return {"kind": "to_point"}
+        return {"kind": "to_face", "plane": {"origin": list(point), "normal": list(normal)}}
     return {"kind": kind or "unknown"}
 
 
@@ -709,16 +716,25 @@ def _witness_plane(selection: object) -> dict | None:
     return {"origin": list(origin), "normal": list(normal)}
 
 
-def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
+def _extrude(
+    v: dict, values: _Values, entities: dict, loops: dict, before: dict, normals: dict[str, tuple]
+) -> dict:
+    body = _tagged(_dict(v.get("output")).get("body"))[0]
+    profile = (
+        _sheet_profile(v.get("profile"), entities)
+        if body == "sheet"
+        else _profile(v.get("profile"), entities, loops, before)
+    )
+    normal = normals.get(_dict(profile.get("value")).get("sketch"))
     span, sv = _tagged(v.get("span"))
     sv = _dict(sv)
     if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
-        extent = {"kind": "one_sided", "side": {"termination": _limit(sv.get("end"), values)}}
+        extent = {"kind": "one_sided", "side": {"termination": _limit(sv.get("end"), values, normal)}}
     elif span == "between":
         extent = {
             "kind": "two_sided",
-            "first": {"termination": _limit(sv.get("end"), values)},
-            "second": {"termination": _limit(sv.get("start"), values)},
+            "first": {"termination": _limit(sv.get("end"), values, normal)},
+            "second": {"termination": _limit(sv.get("start"), values, normal)},
         }
     elif span == "symmetric" and sv.get("measure") == "per_side":
         # The same amount on each side of the plane: two sides that follow one parameter. Measured in
@@ -739,15 +755,12 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict
         # 11 calls it the origin of the span): a dimension, so a parameter can drive it.
         name, negated = values.parameter(ov)
         start.update(length=values.number(ov), parameter=name, negated=negated)
-    body = _tagged(_dict(v.get("output")).get("body"))[0]
     boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
     targets = (_resolved(_dict(bv).get("targets"), "body") or []) if boolean == "apply" else []
     return {
         "definition": "extrude",
         "body": body or "solid",
-        "profile": _sheet_profile(v.get("profile"), entities)
-        if body == "sheet"
-        else _profile(v.get("profile"), entities, loops, before),
+        "profile": profile,
         "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
         "extent": extent,
         "start": start,
@@ -1655,13 +1668,14 @@ def _definition(
     before: dict,
     meshes: dict,
     defined: dict[str, dict],
+    normals: dict[str, tuple],
 ) -> dict:
     kind, value = _tagged(_dict(f.get("definition")).get("operation"))
     v = _dict(value)
     if kind == "sketch":
         return {"definition": "sketch", "sketch": {"space": "planar", "sketch": value}}
     if kind == "extrude":
-        return _extrude(v, values, entities, loops, before)
+        return _extrude(v, values, entities, loops, before, normals)
     if kind == "fillet":
         return _fillet(fid, v, values, topologies, before)
     if kind == "chamfer":
@@ -1843,6 +1857,12 @@ def translate(doc: dict) -> dict:
     order += [i for i in raw if i not in order]
     features = []
     defined: dict[str, dict] = {}
+    # Each sketch's normal, as its plane resolves it: what an extrude to a point stops parallel to.
+    normals = {
+        s.get("id"): normal
+        for s in _list(design.get("sketches"))
+        if (normal := _vec(_dict(_dict(_dict(s).get("plane")).get("resolved")).get("z_axis"))) is not None
+    }
     before = {arena: {} for arena in _ARENAS.values()}
     for ordinal, ident in enumerate(order):
         f = raw[ident]
@@ -1850,7 +1870,9 @@ def translate(doc: dict) -> dict:
             "id": ident,
             "ordinal": ordinal,
             "suppressed": values.flag(f.get("suppressed")) is True,
-            "definition": _definition(ident, f, values, entities, loops, topologies, before, meshes, defined),
+            "definition": _definition(
+                ident, f, values, entities, loops, topologies, before, meshes, defined, normals
+            ),
         }
         defined[ident] = record["definition"]
         label = feature_label(ident)

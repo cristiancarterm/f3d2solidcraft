@@ -1629,3 +1629,14 @@ def test_a_shell_gives_a_point_inside_a_planar_face_bounded_by_an_ellipse():
     assert ellipse == pytest.approx((4.0, 0.0, 3.0)) and line == pytest.approx((0.0, 0.0, 3.0))
     ((x, y, z),) = s.face_points
     assert z == 3.0 and x > 0 and (x / 4) ** 2 + (y / 2) ** 2 < 1
+
+
+def test_an_extrude_to_a_point_stops_at_the_plane_through_it_parallel_to_its_sketch():
+    # The sketch's plane is z = 5 with normal +z: the point at z = 12 is where a face parallel to it
+    # would be, so the side reads as a `to_face` at that plane.
+    point = {"kind": "to_point", "value": {"inputs": [], "resolved": _xyz(3, 4, 12)}}
+    span = {"kind": "between", "start": {"kind": "at_origin"}, "end": point}
+    picks = [region([use(c) for c, _, _ in SQUARE])]
+    doc = document([sketch_feature(), feature(EXTRUDE_F, "Extrude1", "extrude", extrude(picks, span=span))])
+    ex = parse_cadir(doc).features[1].extrude
+    assert (ex.termination, ex.to_face_plane) == ("to_face", ((3.0, 4.0, 12.0), (0.0, 0.0, 1.0)))
