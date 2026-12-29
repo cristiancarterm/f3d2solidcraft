@@ -265,6 +265,17 @@ def _start_offset(ctx: Context, ex) -> tuple[str, list[str]]:
     return (negated(expression) if ex.reversed else expression), warnings
 
 
+def touching_for(feature: Feature) -> str:
+    """What a new body's pieces that touch only at an edge or a point become.
+
+    One body (`JOIN_TOUCHING`, measured to be what Fusion does), except where the file says Fusion
+    made several bodies of this one extrude: measured on a private design, four triangles touching
+    at their corners are four output bodies in Fusion, and one body here took only the first name.
+    """
+    several = feature.extrude is not None and feature.extrude.op == "new_body" and len(feature.outputs) > 1
+    return "separate" if several else JOIN_TOUCHING
+
+
 def _swapped(feature: Feature) -> Feature:
     """The same two-sided extrude stated the other way round: both its amounts are negative, so its
     first limit lies against the direction and its second along it."""
@@ -866,7 +877,7 @@ def _infer_regions(
             "operation": operation,
             # The same as the apply below, so what a trial measures is the body the feature would
             # leave: a trial that splits where the apply fuses measures a different solid.
-            "touching": JOIN_TOUCHING,
+            "touching": touching_for(feature),
         }
         if operation != "new":
             params["targets"] = targets
@@ -1504,7 +1515,7 @@ def _from_faces(feature: Feature, ctx: Context) -> list[str]:
         "direction": "negative" if ex.reversed else "positive",
         "operation": operation,
         "name": feature.name,
-        "touching": JOIN_TOUCHING,
+        "touching": touching_for(feature),
     }
     if len(face_bodies) == 1 and None not in face_bodies:
         # A face point on the boundary of two bodies is refused as ambiguous: name the face's body.
@@ -1709,7 +1720,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         "direction": "negative" if ex.reversed else "positive",
         "operation": _OPERATIONS[ex.op],
         "name": feature.name,
-        "touching": JOIN_TOUCHING,
+        "touching": touching_for(feature),
     }
     if _OPERATIONS[ex.op] != "new" and targets_named:
         params["targets"] = targets_named
