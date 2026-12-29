@@ -163,9 +163,9 @@ def _spline(e: SketchEntity) -> list[dict]:
 # this is a translation, not an inference. Measured over the corpus: perpendicular 44, parallel 24,
 # tangent 21, collinear 19, concentric 9, equal 4, of 187 records that were reported unhandled.
 #
-# Deliberately not here: `midpoint` (its record pairs a sketch *point* with a line, and points are not
-# in `curve_ids`), `coincident_loci` (a list of loci, not a pair), `symmetry`, and `native` (cadmpeg
-# did not type it). Those keep saying so.
+# Deliberately not here: `midpoint` (its record pairs a sketch *point* with a line: `_midpoint`),
+# `coincident_loci` (a list of loci, not a pair), `symmetry`, and `native` (cadmpeg did not type it).
+# The last three keep saying so.
 _PAIRED = {
     "perpendicular": "sketch.constraint.perpendicular",
     "parallel": "sketch.constraint.parallel",
@@ -248,6 +248,54 @@ def _paired(ctx: Context, c) -> list[str]:
     except CommandRefused as exc:
         return [f"constraint {c.kind} on {first}/{second} refused: {exc.message}"]
     return []
+
+
+def _midpoint(ctx: Context, sketch: Sketch, c) -> list[str]:
+    """Hold a sketch point at the middle of a line, or say why it could not be.
+
+    The record names a `point` entity, which SolidCraft has no name for: its points are named for the
+    curve they belong to (`c1.center`, `l2.end`). So the point is the drawn sketch's point at that
+    place, found as a dimension's point is (`_resolve`); none there is a skip that says where it
+    looked, never a guess.
+    """
+    line, why = _one_curve(ctx, c.definition.get("entity", ""))
+    if line is None:
+        return [f"constraint midpoint skipped: its line {why}"]
+    by_id = {e.id: e for e in sketch.entities}
+    try:
+        point = _resolve(ctx, by_id, _engine_points(ctx, sketch), c.definition.get("point"))
+    except _Skipped as skipped:
+        return [f"constraint midpoint skipped: {skipped.detail}"]
+    if point.id.startswith(f"{line}."):
+        return [f"constraint midpoint skipped: the point is {point.id}, an end of the line itself"]
+    try:
+        ctx.engine.execute("sketch.constraint.midpoint", {"point": point.id, "line": line})
+    except CommandRefused as exc:
+        return [f"constraint midpoint of {point.id} on {line} refused: {exc.message}"]
+    return []
+
+
+def _fix_derived(ctx: Context, drawable: list[SketchEntity]) -> list[str]:
+    """Fix the curves Fusion derives from other geometry where the file has them solved.
+
+    A projected edge follows its source in Fusion and never the sketch's solver, so drawn free it is
+    the one part of the sketch a parameter change moves that Fusion would not: measured on a public
+    design, a sketch whose four projected curves were free solved with 22 degrees of freedom left
+    and lost its regions at the first recompute. Fixed, they hold where Fusion has them; what they
+    do not do is follow their source, which the warning says.
+    """
+    fixed = [cid for e in drawable if e.derived for cid in [_one_curve(ctx, e.id)[0]] if cid is not None]
+    if not fixed:
+        return []
+    try:
+        ctx.engine.execute("sketch.constraint.fix", {"entities": fixed})
+    except CommandRefused as exc:
+        return [f"projected curves {', '.join(fixed)} left free: {exc.message}"]
+    said = (
+        f"{len(fixed)} curve(s) Fusion projects from other geometry ({', '.join(fixed)}) fixed where "
+        "Fusion has them: they do not follow their source here"
+    )
+    return [said]
 
 
 def _size(e: SketchEntity) -> float | None:
@@ -940,6 +988,7 @@ def build_sketch(sketch: Sketch, name: str | None, ctx: Context) -> list[str]:
         if e.construction and e.kind not in ("line", "circle", "arc"):
             drawn = ", ".join(ctx.curve_ids[e.id])
             warnings.append(f"construction {e.kind} {drawn} drawn as normal geometry")
+    warnings += _fix_derived(ctx, drawable)
     for c in sketch.constraints:
         if c.kind in ("horizontal", "vertical"):
             cid, why = _one_curve(ctx, c.definition.get("entity", ""))
@@ -952,6 +1001,8 @@ def build_sketch(sketch: Sketch, name: str | None, ctx: Context) -> list[str]:
                 warnings.append(f"constraint {c.kind} on {cid} refused: {exc.message}")
         elif c.kind in _PAIRED:
             warnings += _paired(ctx, c)
+        elif c.kind == "midpoint":
+            warnings += _midpoint(ctx, sketch, c)
         elif c.kind == "coincident_loci":
             warnings.append(_coincident_loci(sketch, c))
         elif c.kind != "coincident":  # coincident is implicit: sketch.line connects shared points

@@ -1014,7 +1014,13 @@ def parse_records(data: dict) -> CadirParts:
     for e in model.get("sketch_entities", []):
         geometry = e.get("geometry", {})
         entities.setdefault(e["sketch"], []).append(
-            SketchEntity(e["id"], geometry.get("kind", "unknown"), bool(e.get("construction")), geometry)
+            SketchEntity(
+                e["id"],
+                geometry.get("kind", "unknown"),
+                bool(e.get("construction")),
+                geometry,
+                derived=e.get("derived") is True,
+            )
         )
     parameters = _model_parameters(model)
     constraints: dict[str, list[SketchConstraint]] = {}

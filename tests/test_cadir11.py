@@ -1292,3 +1292,24 @@ def test_a_nurbs_edge_has_a_point_inside_it():
     assert _edge_interior(state, "e") == pytest.approx({"x": 2.0, "y": 0.0, "z": 1.0})
     nurbs["knots"] = [0.0, 1.0, 2.0]
     assert _edge_interior(state, "e") is None
+
+
+def test_a_projected_curve_is_read_as_derived_with_its_solved_geometry():
+    """Fusion keeps a projected curve on its source, not on the solver: the reader says it is derived."""
+    projected = {
+        "id": eid("c9:0"),
+        "sketch": SKETCH,
+        "definition": {
+            "kind": "defined",
+            "value": {
+                "form": {"kind": "derived", "value": {"mode": {"kind": "project"}}},
+                "solved": {"kind": "line", "value": {"start": {"u": 0, "v": 0}, "end": {"u": 5, "v": 0}}},
+            },
+        },
+        "roles": [],
+        "construction": False,
+    }
+    sketch = parse_cadir(document([sketch_feature()], extra_entities=[projected])).sketches[SKETCH]
+    by_id = {e.id: e for e in sketch.entities}
+    assert by_id[eid("c9:0")].derived and by_id[eid("c9:0")].kind == "line"
+    assert not by_id[eid("c1:0")].derived

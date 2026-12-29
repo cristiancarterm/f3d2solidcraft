@@ -29,6 +29,9 @@ class SketchEntity:
     kind: str  # point | line | circle | arc | other cadmpeg kinds
     construction: bool
     geometry: dict  # cadmpeg geometry, millimetres, sketch coordinates u/v
+    # Fusion computes it from other geometry (a projected edge): it follows that source, not the
+    # sketch's solver, and the geometry is where it was solved when the file was saved.
+    derived: bool = False
 
 
 @dataclass(frozen=True)

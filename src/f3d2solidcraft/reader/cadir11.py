@@ -294,11 +294,13 @@ def _entity(e: dict) -> dict:
         geometry = _curve(solved) if solved is not None else {"kind": "unknown"}
     else:
         geometry = {"kind": "unknown"}
+    form, _ = _tagged(_dict(value).get("form")) if kind == "defined" else (None, None)
     return {
         "id": e.get("id"),
         "sketch": e.get("sketch"),
         "construction": e.get("construction") is True,
         "geometry": geometry,
+        "derived": form == "derived",
     }
 
 
