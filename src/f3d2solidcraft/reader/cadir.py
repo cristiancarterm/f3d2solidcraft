@@ -36,6 +36,7 @@ from f3d2solidcraft.model import (
     SketchConstraint,
     SketchDimension,
     SketchEntity,
+    Thread,
     TrimmedSegment,
 )
 from f3d2solidcraft.reader.cadir11 import CADIR_VERSION, translate
@@ -479,6 +480,21 @@ def _draft(defn: dict) -> Draft:
         ),
         pull=_vec3(defn.get("pull")),
         neutral=(origin, normal) if origin and normal else None,
+    )
+
+
+def _thread(defn: dict) -> Thread:
+    """A Thread as the file states it: its face and the thread the standard names."""
+    return Thread(
+        face_surfaces=_surfaces(defn.get("surfaces")),
+        face_bodies=tuple(str(b or "") for b in defn.get("bodies") or []),
+        size=_name(defn.get("size")),
+        thread_class=_name(defn.get("class")),
+        hand=_name(defn.get("hand")),
+        extent=str(defn.get("extent") or "unknown"),
+        length_mm=_number(defn.get("length")),
+        modeled=defn.get("modeled") if isinstance(defn.get("modeled"), bool) else None,
+        starts_at_pick=defn.get("starts_at_pick") is True,
     )
 
 
@@ -1210,6 +1226,7 @@ def parse_records(data: dict) -> CadirParts:
                 edge_op=_edge_op(defn, edge_points),
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
                 draft=_draft(defn) if kind == "draft" else None,
+                thread=_thread(defn) if kind == "thread" else None,
                 primitive=_dict(defn.get("solid")) if kind == "primitive" else None,
                 meshes=_meshes(defn) if kind == "mesh_base_feature" else (),
                 item=_item_of(f.get("id")),

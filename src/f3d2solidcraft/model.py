@@ -584,6 +584,22 @@ class Draft:
 
 
 @dataclass(frozen=True)
+class Thread:
+    """A Thread on one cylindrical face: the face's surface and body in the input state, and the
+    thread as the file states it (the standard's size and class as written, how far it runs)."""
+
+    face_surfaces: tuple[dict, ...]
+    face_bodies: tuple[str, ...]
+    size: str | None
+    thread_class: str | None
+    hand: str | None
+    extent: str  # full | blind | to_element | standard | native
+    length_mm: float | None
+    modeled: bool | None
+    starts_at_pick: bool  # the file names the end it starts at, which is not read
+
+
+@dataclass(frozen=True)
 class Mesh:
     """A triangle mesh in the root's coordinates, millimetres: what a Fusion mesh base feature holds."""
 
@@ -628,6 +644,7 @@ class Feature:
     # solid stands, which is why `map_primitive` measures that off the original (spec section 85).
     shell: Shell | None = None
     draft: Draft | None = None
+    thread: Thread | None = None
     primitive: dict | None = None
     meshes: tuple[Mesh, ...] = ()  # a mesh base feature: the meshes it holds
     parameters: tuple[str, ...] = ()

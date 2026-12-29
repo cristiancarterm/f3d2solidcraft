@@ -1568,6 +1568,33 @@ def _draft(v: dict, values: _Values, before: dict, defined: dict[str, dict]) -> 
     }
 
 
+def _thread(v: dict, values: _Values, before: dict) -> dict:
+    """A Thread: the face it is cut on in its input state, and the thread the file states for it.
+
+    The size and class are the standard's own words (`1/4-20 UNC`, `1A`), kept as written, with how
+    far it runs and whether it is modelled.
+    """
+    faces = _resolved(v.get("face"), "face") or []
+    held = [f for f in faces if f in before["faces"]]
+    spec = _dict(v.get("spec"))
+    standard = _dict(spec.get("standard"))
+    size, sv = _tagged(standard.get("size"))
+    length, lv = _tagged(spec.get("length"))
+    return {
+        "definition": "thread",
+        "faces": faces,
+        "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(faces) else [],
+        "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(faces) else [],
+        "size": sv if size == "literal" else None,
+        "class": standard.get("class"),
+        "hand": spec.get("hand"),
+        "extent": length or "unknown",
+        "length": values.number(lv) if length == "blind" else None,
+        "starts_at_pick": bool(_dict(v.get("start"))),
+        "modeled": values.flag(spec.get("modeled")),
+    }
+
+
 # How far from a split's plane a point of a piece must lie to say which side the piece is on, in mm.
 _SIDE_DUST = 1e-4
 
@@ -1643,6 +1670,8 @@ def _definition(
         return _split(v, defined)
     if kind == "draft":
         return _draft(v, values, before, defined)
+    if kind == "thread":
+        return _thread(v, values, before)
     # CADIR 11's own opaque records: cadmpeg typed nothing, so no mapper can rebuild them.
     if kind in (None, "native", "unresolved"):
         return {"definition": "native", "kind": kind or "unknown"}
