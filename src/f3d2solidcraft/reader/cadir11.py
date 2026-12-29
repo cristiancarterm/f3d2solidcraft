@@ -1,0 +1,1741 @@
+"""Translate cadmpeg's CADIR 11 document into the reader's internal record shape.
+
+The parser in `cadir.py` was written against CADIR 10, the IR cadmpeg 0.6 wrote, and its rules are
+calibrated on measurements of that layout. CADIR 11 (cadmpeg 0.7) is a redesign rather than a rename:
+features, sketches and parameters live in `design`, the B-rep arenas in `geometry`, each feature's
+operation is a tagged `{kind, value}`, sizes are dimensions bound to parameters, and the kernel
+history is a chain of evaluations instead of per-feature input topologies.
+
+So this module turns a CADIR 11 document into the shape the parser reads, the reader's internal
+record shape, inherited from CADIR 10: `model.features` with `ordinal`, `name`, `source_tag`,
+`outputs` and a `definition` tagged by `definition`; `model.sketches` with `placement` and
+`profiles`; `sketch_entities[].geometry`; `sketch_constraints[].definition`; `parameters` with
+`owner`, `expression` and `value`; `feature_input_topologies` for what a feature's input state holds;
+the B-rep arenas, product definitions, occurrences and appearances beside them. Nothing reads this
+shape but the parser: it is an internal contract, not a cadmpeg wire.
+
+The rule throughout is the one the parser follows. Where CADIR 11 states a fact CADIR 10 stated, it
+is carried over; where it states more (a profile's regions picked with their boundaries, a fillet's
+edges with a point on each), the more is kept; where it states no equivalent, or states something that
+cannot be translated faithfully, the record is left in a shape the parser already treats as unmapped,
+so the conversion reports it. No value is invented: a default is never written for a fact the file
+does not hold.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from urllib.parse import unquote
+
+from f3d2solidcraft.geometry import (
+    UnsupportedGeometry,
+    interior_point,
+    nurbs_at,
+    polygon_area,
+    segment_distance,
+)
+
+# The IR this translation reads: the one cadmpeg 0.7 writes. A string in the dump, "ir_version": "11".
+CADIR_VERSION = "11"
+
+# The B-rep arenas of a state, and the record kind a `removed` reference names in each.
+_ARENAS = {
+    "body": "bodies",
+    "region": "regions",
+    "shell": "shells",
+    "face": "faces",
+    "loop": "loops",
+    "coedge": "coedges",
+    "edge": "edges",
+    "vertex": "vertices",
+    "point": "points",
+    "surface": "surfaces",
+    "curve": "curves",
+    "subd": "subds",
+    "pcurve": "pcurves",
+    "procedural_surface": "procedural_surfaces",
+    "procedural_curve": "procedural_curves",
+}
+
+# The Fusion timeline label of a feature, in its id: `f3d:model:feature#52:<stream><n>:<label><index>:<item>`,
+# where `<n>` is the byte length of the escaped label. CADIR 11 drops IR 10's `source_tag`, and the
+# label in the id is what that field held: compared feature by feature against cadmpeg 0.6.11's IR
+# 10 of the same files, the two agree on every feature. The routing by label (`MAPPERS`) and the
+# pairing with ezf3d's records (`_same_label`) read it.
+_FEATURE_ID = re.compile(r"^f3d:model:feature#\d+:(?P<stream>.*?)(?P<n>\d+):(?P<rest>.*):(?P<item>\d+)$")
+
+# The quantity a parameter's kind declares, as the parser's `ModelParameter.kind` names it.
+_QUANTITIES = {
+    (1, 0, 0, 0): "length",
+    (0, 0, 1, 0): "angle",
+    (0, 0, 0, 0): "real",
+}
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _tagged(value: object) -> tuple[str | None, object]:
+    """A wire enum's variant and its payload.
+
+    The wire tags a variant under `kind` and puts a non-record payload under `value`; a struct
+    variant's fields sit beside `kind` instead (spec section 2.5). Either way this returns the payload:
+    the `value`, or the fields without `kind`, or None for a unit variant.
+    """
+    d = _dict(value)
+    kind = d.get("kind")
+    if set(d) <= {"kind", "value"}:
+        payload = d.get("value")
+    else:
+        payload = {k: x for k, x in d.items() if k != "kind"}
+    return (kind if isinstance(kind, str) else None), payload
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def feature_label(ident: object) -> tuple[str, str] | None:
+    """The Fusion label and the index a feature's id carries ("Extrude", "3"), or None when it holds none."""
+    m = _FEATURE_ID.match(ident) if isinstance(ident, str) else None
+    if m is None:
+        return None
+    raw, n = m["rest"].encode(), int(m["n"])
+    if n > len(raw):
+        return None
+    try:
+        label, index = unquote(raw[:n].decode()), raw[n:].decode()
+    except UnicodeDecodeError:
+        return None
+    return (label, index) if label and (index == "" or index.isdigit()) else None
+
+
+class _Values:
+    """The design's parameters, to resolve a `Dimension` to the number its parameter caches."""
+
+    def __init__(self, parameters: list) -> None:
+        self.by_id = {p["id"]: p for p in parameters if isinstance(p, dict) and isinstance(p.get("id"), str)}
+
+    def number(self, dimension: object) -> float | None:
+        """A literal, a parameter's cached number, or its negation; None for anything else."""
+        kind, value = _tagged(dimension)
+        if kind == "literal":
+            return _number(value)
+        if kind in ("parameter", "negated") and isinstance(value, str):
+            _, cached = _tagged(_dict(self.by_id.get(value)).get("value"))
+            number = _number(cached)
+            if number is None:
+                return None
+            return -number if kind == "negated" else number
+        return None
+
+    def parameter(self, dimension: object) -> tuple[str | None, bool]:
+        """The name of the parameter a dimension binds, and whether it binds its negation."""
+        kind, value = _tagged(dimension)
+        if kind in ("parameter", "negated") and isinstance(value, str):
+            name = _dict(self.by_id.get(value)).get("name")
+            return (name if isinstance(name, str) else None), kind == "negated"
+        return None, False
+
+    def flag(self, dimension: object) -> bool | None:
+        kind, value = _tagged(dimension)
+        if kind == "literal" and isinstance(value, bool):
+            return value
+        if kind in ("parameter", "negated") and isinstance(value, str):
+            _, cached = _tagged(_dict(self.by_id.get(value)).get("value"))
+            if isinstance(cached, bool):
+                return (not cached) if kind == "negated" else cached
+        return None
+
+
+# --- states ---------------------------------------------------------------------------------------
+
+
+class _States:
+    """The B-rep at each position of the timeline the file stores, composed from its evaluations.
+
+    CADIR 11 stores a state as a base and a delta (spec section 5.4): the base's records, minus
+    `removed`, with `delta.records` inserted or replacing. A Fusion design chains back from the current
+    model, so a state's base is a later state and, at the end of the chain, the current geometry.
+    Composing them gives what CADIR 10 handed over per feature: the bodies a feature touched and the
+    bodies and faces its input state held.
+    """
+
+    def __init__(self, design: dict, geometry: dict) -> None:
+        self.current = {arena: self._index(geometry.get(arena)) for arena in _ARENAS.values()}
+        self.evaluations = {
+            e["id"]: e for e in _list(design.get("evaluations")) if isinstance(e, dict) and "id" in e
+        }
+        self.after: dict[str, str] = {}
+        for e in self.evaluations.values():
+            feature = self._after_feature(e.get("of"), state=True)
+            if feature is not None and e.get("content") is not None:
+                self.after[feature] = e["id"]
+        self.current_at = {
+            f
+            for scope in _list(design.get("scopes"))
+            for current in _list(_dict(scope).get("current"))
+            if (f := self._position_feature(_dict(current).get("at"))) is not None
+        }
+        self._memo: dict[str, dict | None] = {}
+
+    @staticmethod
+    def _index(records: object) -> dict[str, dict]:
+        return {r["id"]: r for r in _list(records) if isinstance(r, dict) and isinstance(r.get("id"), str)}
+
+    @staticmethod
+    def _position_feature(position: object) -> str | None:
+        kind, value = _tagged(position)
+        if kind != "after":
+            return None
+        member, feature = _tagged(value)
+        return feature if member == "feature" and isinstance(feature, str) else None
+
+    def _after_feature(self, of: object, state: bool) -> str | None:
+        kind, value = _tagged(of)
+        return self._position_feature(value) if kind == "state" and state else None
+
+    def _compose(self, eid: str, seen: frozenset[str] = frozenset()) -> dict | None:
+        if eid in self._memo:
+            return self._memo[eid]
+        evaluation = self.evaluations.get(eid)
+        content = _dict(_dict(evaluation).get("content"))
+        if not content or eid in seen:
+            return None
+        kind, value = _tagged(content.get("base"))
+        if kind == "empty":
+            base = {arena: {} for arena in _ARENAS.values()}
+        elif kind == "current":
+            # The scope's current state, which the geometry layer holds; only where it is the state
+            # at that very position, since a base names it by position.
+            base = self.current if self._position_feature(value) in self.current_at else None
+        elif kind == "evaluation" and isinstance(value, str):
+            base = self._compose(value, seen | {eid})
+        else:
+            base = None
+        if base is None:
+            self._memo[eid] = None
+            return None
+        delta = _dict(content.get("delta"))
+        state = {arena: dict(records) for arena, records in base.items()}
+        for ref in _list(delta.get("removed")):
+            kind, ident = _tagged(ref)
+            arena = _ARENAS.get(kind or "")
+            if arena is not None and isinstance(ident, str):
+                state[arena].pop(ident, None)
+        records = _dict(delta.get("records"))
+        for arena in _ARENAS.values():
+            state[arena].update(self._index(records.get(arena)))
+        self._memo[eid] = state
+        return state
+
+    def at(self, feature: str) -> dict | None:
+        """The state after a feature, where the file stores it; None where it does not."""
+        if feature in self.after:
+            return self._compose(self.after[feature])
+        return self.current if feature in self.current_at else None
+
+    @staticmethod
+    def signatures(state: dict) -> dict[str, str]:
+        """Per body, a digest of its records, its faces and their surfaces, so a change shows."""
+        regions, shells, surfaces = state["regions"], state["shells"], state["surfaces"]
+        parts: dict[str, list[str]] = {b: [json.dumps(r, sort_keys=True)] for b, r in state["bodies"].items()}
+        for face in state["faces"].values():
+            shell = _dict(shells.get(face.get("shell")))
+            body = _dict(regions.get(shell.get("region"))).get("body")
+            if body in parts:
+                surface = surfaces.get(face.get("surface"))
+                parts[body].append(json.dumps([face, shell, surface], sort_keys=True))
+        return {b: "\n".join(sorted(p)) for b, p in parts.items()}
+
+
+# --- sketches -------------------------------------------------------------------------------------
+
+
+def _uv(value: object) -> dict:
+    return _dict(value)
+
+
+def _curve(curve: object) -> dict:
+    """A CADIR 11 planar curve as the parser's `geometry`: the IR 10 field names, same numbers."""
+    kind, value = _tagged(curve)
+    v = _dict(value)
+    if kind == "point":
+        return {"kind": "point", "position": _uv(value)}
+    if kind == "line":
+        return {"kind": "line", "start": _uv(v.get("start")), "end": _uv(v.get("end"))}
+    if kind == "circle":
+        return {"kind": "circle", "center": _uv(v.get("center")), "radius": v.get("radius")}
+    if kind == "arc":
+        return {
+            "kind": "arc",
+            "center": _uv(v.get("center")),
+            "radius": v.get("radius"),
+            "start_angle": v.get("start"),
+            "end_angle": v.get("end"),
+        }
+    if kind == "nurbs":
+        return {"kind": "nurbs", "curve": v}
+    # Ellipse, parabola, hyperbola, infinite line, a spatial curve: kept under their own kind with
+    # their own fields, which no mapper draws, so each is reported as an entity it cannot draw.
+    return {"kind": kind or "unknown", **v}
+
+
+def _entity(e: dict) -> dict:
+    kind, value = _tagged(e.get("definition"))
+    if kind == "free":
+        geometry = _curve(value)
+    elif kind == "defined":
+        solved = _dict(value).get("solved")
+        geometry = _curve(solved) if solved is not None else {"kind": "unknown"}
+    else:
+        geometry = {"kind": "unknown"}
+    form, _ = _tagged(_dict(value).get("form")) if kind == "defined" else (None, None)
+    return {
+        "id": e.get("id"),
+        "sketch": e.get("sketch"),
+        "construction": e.get("construction") is True,
+        "geometry": geometry,
+        "derived": form == "derived",
+    }
+
+
+def _operand(value: object) -> dict:
+    """An operand as IR 10 wrote a locus: an entity, or the sketch frame or model geometry by kind."""
+    kind, payload = _tagged(value)
+    if kind == "entity":
+        return {"kind": "entity", "entity": payload}
+    if kind == "frame":
+        return {"kind": "frame", "frame": payload}
+    return {"kind": kind or "unknown"}
+
+
+def _entity_of(value: object) -> str:
+    """The entity id of an operand, or "" where it is the frame or model geometry."""
+    kind, payload = _tagged(value)
+    return payload if kind == "entity" and isinstance(payload, str) else ""
+
+
+def _dimension(value: object) -> object:
+    """A dimension's binding as IR 10 named it: a parameter id, `{id, negated}`, or None for a literal."""
+    kind, payload = _tagged(value)
+    if kind == "parameter" and isinstance(payload, str):
+        return payload
+    if kind == "negated" and isinstance(payload, str):
+        return {"id": payload, "negated": True}
+    return None
+
+
+def _with_parameter(defn: dict, value: object, values: _Values) -> dict:
+    bound = _dimension(value)
+    if bound is not None:
+        defn["parameter"] = bound
+    else:
+        defn["value"] = values.number(value)
+    return defn
+
+
+def _relation(relation: object, values: _Values) -> dict:
+    """A sketch relation as the IR 10 constraint record the sketch mapper reads (spec section 6.1)."""
+    kind, value = _tagged(relation)
+    v = _dict(value)
+    a, b = v.get("a"), v.get("b")
+    if kind in ("perpendicular", "parallel", "tangent", "collinear", "concentric", "curvature"):
+        return {"kind": kind, "first": _entity_of(a), "second": _entity_of(b)}
+    if kind == "coincident":
+        if _tagged(a)[0] == "entity" and _tagged(b)[0] == "entity":
+            return {"kind": "coincident", "entities": [_entity_of(a), _entity_of(b)]}
+        # Against the sketch's own origin or axes: IR 10 named the origin as a point entity of the
+        # sketch, which CADIR 11 does not keep (a `Frame` operand instead).
+        return {"kind": "coincident_loci", "loci": [_operand(a), _operand(b)]}
+    if kind in ("horizontal", "vertical"):
+        if b is None:
+            return {"kind": kind, "entity": _entity_of(a)}
+        return {"kind": f"{kind}_points", "first": _operand(a), "second": _operand(b)}
+    if kind == "midpoint":
+        return {"kind": "midpoint", "point": v.get("point"), "entity": _entity_of(v.get("of"))}
+    if kind == "symmetric":
+        return {
+            "kind": "symmetric",
+            "first": _operand(a),
+            "second": _operand(b),
+            "axis": _entity_of(v.get("about")),
+        }
+    if kind == "equal":
+        members = [_entity_of(m) for m in _list(v.get("members"))]
+        if len(members) == 2:
+            return {"kind": "equal", "first": members[0], "second": members[1]}
+        return {"kind": "equal_many", "entities": members}
+    if kind == "fixed":
+        return {"kind": "fixed", "entity": _entity_of(v.get("of"))}
+    if kind == "distance":
+        return _with_parameter(_distance(v), v.get("value"), values)
+    if kind == "radial":
+        measure = v.get("measure") if isinstance(v.get("measure"), str) else "unknown"
+        kind = measure if measure in ("radius", "diameter") else f"{measure}_radial"
+        return _with_parameter({"kind": kind, "entity": v.get("of")}, v.get("value"), values)
+    if kind == "angle":
+        return _with_parameter(_angle(v), v.get("value"), values)
+    if kind == "offset":
+        pairs = [
+            {"source": p[0], "result": p[1]}
+            for p in _list(v.get("pairs"))
+            if isinstance(p, list) and len(p) == 2
+        ]
+        defn = {"kind": "offset", "pairs": pairs, "distance": values.number(v.get("distance"))}
+        bound = _dimension(v.get("distance"))
+        if bound is not None:
+            defn["parameter"] = bound
+        return defn
+    if kind == "pattern":
+        return _pattern_relation(v)
+    if kind == "native":
+        operands = [_entity_of(o) for o in _list(v.get("operands"))]
+        defn = {"kind": "native", "native_kind": v.get("kind"), "entities": [o for o in operands if o]}
+        bound = [p for d in _list(v.get("values")) if (p := _dimension(d)) is not None]
+        if len(bound) == 1:
+            defn["parameter"] = bound[0]
+        return defn
+    # Length, polygon, slot, pierce, weight, fixed length and angle, equal distance: kept under their
+    # own kind, which the sketch mapper reports as a constraint it does not rebuild.
+    defn = {"kind": kind or "unknown", **{k: x for k, x in v.items() if k != "value"}}
+    bound = _dimension(v.get("value"))
+    if bound is not None:
+        defn["parameter"] = bound
+    return defn
+
+
+def _distance(v: dict) -> dict:
+    """A `Distance` relation: aligned (Euclidean), horizontal or vertical, or along another line."""
+    a, b = v.get("a"), v.get("b")
+    along, _ = _tagged(v.get("along"))
+    if v.get("doubled") is True:
+        return {"kind": "doubled_distance", "first": _operand(a), "second": _operand(b)}
+    if along in ("horizontal", "vertical"):
+        return {"kind": f"{along}_distance", "first": _operand(a), "second": _operand(b)}
+    if along in (None, "aligned"):
+        if _tagged(a)[0] == "entity" and _tagged(b)[0] == "entity":
+            return {"kind": "distance", "entities": [_entity_of(a), _entity_of(b)]}
+        return {"kind": "distance_loci", "first": _operand(a), "second": _operand(b)}
+    return {"kind": "distance_along", "first": _operand(a), "second": _operand(b)}
+
+
+def _angle(v: dict) -> dict:
+    kind, value = _tagged(v.get("between"))
+    if kind == "between" and isinstance(value, list) and len(value) == 2:
+        return {
+            "kind": "angle",
+            "first": _operand(value[0]),
+            "second": _operand(value[1]),
+            "sector": v.get("sector"),
+        }
+    return {"kind": f"angle_{kind or 'unknown'}", "operands": value}
+
+
+def _pattern_relation(v: dict) -> dict:
+    layout, value = _tagged(v.get("layout"))
+    spacing, amounts = _tagged(_dict(value).get("spacing"))
+    pattern = {"seed": _list(v.get("seeds")), "instances": _list(v.get("instances")), "spacing": spacing}
+    for key, dimension in _dict(amounts).items():
+        bound = _dimension(dimension)
+        if isinstance(bound, str):
+            pattern[f"{key}_parameter"] = bound
+    return {"kind": f"{layout or 'unknown'}_pattern", "pattern": pattern}
+
+
+def _sketch(s: dict, loops: list[list[dict]], shown: dict[str, bool]) -> dict:
+    """A sketch as IR 10 gave it. Its visibility is not a CADIR 11 field: the Fusion codec keeps it on
+    the placement record the sketch's `native_ref` names, and a sketch with none is shown."""
+    kind, _ = _tagged(s.get("plane"))
+    resolved = _dict(_dict(s.get("plane")).get("resolved"))
+    placement: dict = {"kind": kind or "unknown"}
+    if kind == "placed" and resolved:
+        placement = {
+            "kind": "resolved",
+            "frame": {
+                "origin": resolved.get("origin"),
+                "normal": resolved.get("z_axis"),
+                "u_axis": resolved.get("x_axis"),
+            },
+        }
+    return {
+        "id": s.get("id"),
+        "name": s.get("name"),
+        "placement": placement,
+        "profiles": loops,
+        "visible": shown.get(s.get("native_ref"), True),
+    }
+
+
+def _sketch_visibility(placements: object) -> dict[str, bool]:
+    shown = {}
+    for p in _list(placements):
+        visible = _dict(_dict(p).get("visibility")).get("visible")
+        if isinstance(visible, bool) and isinstance(_dict(p).get("id"), str):
+            shown[p["id"]] = visible
+    return shown
+
+
+# --- profiles -------------------------------------------------------------------------------------
+
+
+def _use(u: dict) -> dict:
+    fragment = _dict(u.get("fragment"))
+    ends = _list(fragment.get("ends"))
+    return {
+        "entity": u.get("entity"),
+        "reversed": u.get("reversed") if isinstance(u.get("reversed"), bool) else None,
+        "fragment_index": fragment.get("index") if fragment else None,
+        "fragment_count": fragment.get("count") if fragment else None,
+        "ends": [[_dict(p).get("u"), _dict(p).get("v")] for p in ends] if len(ends) == 2 else None,
+    }
+
+
+def _parameter_of(geometry: dict, point: object) -> float | None:
+    """Where a point lies on an entity, in the parameter the trimmed path reads (`geometry.segment_points`).
+
+    A line runs 0 to 1 from its start to its end; a circle and an arc by the angle in radians from the
+    +u axis. Any other kind is refused: its parameter is not established for this path.
+    """
+    if not isinstance(point, list) or len(point) != 2:
+        return None
+    u, v = _number(point[0]), _number(point[1])
+    if u is None or v is None:
+        return None
+    kind = geometry.get("kind")
+    if kind == "line":
+        s, e = _dict(geometry.get("start")), _dict(geometry.get("end"))
+        x0, y0, x1, y1 = (_number(s.get("u")), _number(s.get("v")), _number(e.get("u")), _number(e.get("v")))
+        if None in (x0, y0, x1, y1):
+            return None
+        length2 = (x1 - x0) ** 2 + (y1 - y0) ** 2
+        return ((u - x0) * (x1 - x0) + (v - y0) * (y1 - y0)) / length2 if length2 > 0 else None
+    if kind in ("circle", "arc"):
+        c = _dict(geometry.get("center"))
+        cu, cv = _number(c.get("u")), _number(c.get("v"))
+        if cu is None or cv is None:
+            return None
+        return math.atan2(v - cv, u - cu)
+    return None
+
+
+def _segment(use: dict, geometry: dict) -> dict | None:
+    """One use of a ring as the IR 10 trimmed segment: the entity and the parameter range it covers."""
+    kind = geometry.get("kind")
+    if use["fragment_index"] is None:
+        if kind == "line":
+            start, end = 0.0, 1.0
+        elif kind == "circle":
+            start, end = 0.0, 2 * math.pi
+        elif kind == "arc" and _number(geometry.get("start_angle")) is not None:
+            start, end = float(geometry["start_angle"]), _number(geometry.get("end_angle"))
+            if end is None:
+                return None
+        else:
+            return None
+    else:
+        if use["ends"] is None:
+            return None
+        start, end = (_parameter_of(geometry, p) for p in use["ends"])
+        if start is None or end is None:
+            return None
+        if kind == "arc":
+            # The arc's own angles are absolute and its span runs counterclockwise from its start, so
+            # both ends are put in the turn that begins at the arc's start.
+            a0 = float(geometry["start_angle"])
+            start = a0 + (start - a0) % (2 * math.pi)
+            end = a0 + (end - a0) % (2 * math.pi)
+        if kind in ("circle", "arc") and end <= start:
+            end += 2 * math.pi
+    return {
+        "entity": use["entity"],
+        "parameter_range": [start, end],
+        "reversed": use["reversed"] is True,
+    }
+
+
+def _opaque_profile(picks: list, before: dict) -> dict | None:
+    targets = [_tagged(_dict(p).get("target")) for p in picks]
+    if not picks or any(kind != "native" for kind, _ in targets):
+        return None
+    within = [_tagged(_dict(v).get("within")) for _, v in targets]
+    sketches = {s for kind, s in within if kind == "sketch" and isinstance(s, str)}
+    if len(sketches) == 1 and all(kind == "sketch" for kind, _ in within):
+        return {"kind": "sketch", "value": next(iter(sketches))}
+    faces = []
+    for p in picks:
+        named = [_dict(r) for r in _list(_dict(p).get("resolved"))]
+        if named:
+            if len(named) != 1 or named[0].get("kind") != "face":
+                return None
+            faces.append(named[0].get("value"))
+        else:
+            # A face in another occurrence's context comes with no resolution, only the plane of its
+            # witness: the one face of the input state in that plane is the face.
+            faces.append(_witnessed_face(before, _dict(p).get("witness")))
+    if not all(isinstance(f, str) for f in faces):
+        return None
+    held = [_face_profile(before, f) for f in faces]
+    value: dict = {"faces": faces}
+    if all(held):
+        value["held"] = held
+    return {"kind": "historical_faces", "value": value}
+
+
+def _profile(
+    profile: object, entities: dict[str, dict], loops: dict[str, list[list[dict]]], before: dict
+) -> dict:
+    """An extrude's `ProfileRef` as the IR 10 profile the parser reads, with the picks kept beside it.
+
+    Every pick a sketch region of one sketch:
+    - whole entities only: `sketch_regions` with loop indexes, each ring registered as a loop of the
+      sketch (CADIR 11 lists no loops of its own: `Sketch.loops` comes back empty);
+    - some fragment: `sketch_regions` with each region a `trimmed` boundary, the parameter ranges
+      read off the fragment ends, and each of its hole rings a boundary of its own.
+    Picks the codec could not type are read as IR 10 read them: placed only within one sketch, the
+    profile kind `sketch` (the whole sketch, what cadmpeg 0.6 wrote for them); resolved to B-rep
+    faces, `historical_faces`. Any other mix: `native`, unmapped.
+    """
+    kind, value = _tagged(_dict(profile).get("picks"))
+    picks = _list(value) if kind == "named" else []
+    opaque = _opaque_profile(picks, before)
+    if opaque is not None:
+        return opaque
+    regions = []
+    for pick in picks:
+        target, region = _tagged(_dict(pick).get("target"))
+        if target != "sketch_region":
+            return {"kind": "native", "value": {"picks": []}}
+        region = _dict(region)
+        ring = _dict(region.get("region"))
+        regions.append(
+            {
+                "sketch": region.get("sketch"),
+                "outer": [_use(u) for u in _list(ring.get("outer")) if isinstance(u, dict)],
+                "holes": [
+                    [_use(u) for u in _list(h) if isinstance(u, dict)] for h in _list(ring.get("holes"))
+                ],
+            }
+        )
+    sketches = {r["sketch"] for r in regions}
+    if not regions or len(sketches) != 1 or not isinstance(next(iter(sketches)), str):
+        return {"kind": "native", "value": {"picks": regions}}
+    sketch = next(iter(sketches))
+    rings = [ring for r in regions for ring in (r["outer"], *r["holes"])]
+    if all(u["fragment_index"] is None for ring in rings for u in ring):
+        own = loops.setdefault(sketch, [])
+        keyed = [[(u["entity"], u["reversed"] is True) for u in loop] for loop in own]
+
+        def index(ring: list[dict]) -> int:
+            key = [(u["entity"], u["reversed"] is True) for u in ring]
+            if key not in keyed:
+                keyed.append(key)
+                own.append([{"entity": e, "reversed": r} for e, r in key])
+            return keyed.index(key)
+
+        listed = [
+            {"region": "loops", "outer": index(r["outer"]), "holes": [index(h) for h in r["holes"]]}
+            for r in regions
+        ]
+        return {"kind": "sketch_regions", "value": {"sketch": sketch, "regions": listed, "picks": regions}}
+    trimmed = []
+    for r in regions:
+        outer = _segments(r["outer"], entities)
+        holes = [_segments(h, entities) for h in r["holes"]]
+        # A ring with a use this cannot express empties the region: the parser reads it as a boundary
+        # it could not read, and the mapper refuses it rather than building part of the region.
+        readable = bool(outer) and all(holes)
+        trimmed.append(
+            {
+                "region": "trimmed",
+                "outer_boundary": outer if readable else [],
+                "hole_boundaries": holes if readable else [],
+            }
+        )
+    return {"kind": "sketch_regions", "value": {"sketch": sketch, "regions": trimmed, "picks": regions}}
+
+
+def _segments(ring: list[dict], entities: dict) -> list[dict]:
+    """A ring as trimmed segments, or empty when one of its uses cannot be expressed."""
+    segments = [_segment(u, _dict(entities.get(u["entity"])).get("geometry") or {}) for u in ring]
+    return [s for s in segments if s] if all(segments) else []
+
+
+# --- features -------------------------------------------------------------------------------------
+
+
+def _limit(limit: object, values: _Values) -> dict:
+    kind, value = _tagged(limit)
+    if kind == "amount":
+        length = values.number(value)
+        name, negated = values.parameter(value)
+        return {
+            "kind": "blind",
+            "length": abs(length) if length is not None else None,
+            "parameter": name,
+            "negated": negated,
+            # A negative amount, whatever the binding: the side runs against its own way.
+            "backward": length is not None and length < 0,
+        }
+    if kind == "through_all":
+        return {"kind": "through_all"}
+    if kind == "to_geometry":
+        # The target face is named by a selection whose pick carries a surface witness: its plane is
+        # what the extrude stops at (the history-state edges IR 10 gave are not in CADIR 11).
+        plane = _witness_plane(_dict(value).get("target"))
+        return {"kind": "to_face", "plane": plane} if plane is not None else {"kind": "to_face"}
+    return {"kind": kind or "unknown"}
+
+
+def _witness_plane(selection: object) -> dict | None:
+    """The plane the one pick of a selection is witnessed on, or None for anything else."""
+    how, picks = _tagged(_dict(selection).get("picks"))
+    if how != "named" or len(_list(picks)) != 1:
+        return None
+    surface = _dict(_dict(_dict(_list(picks)[0]).get("witness")).get("surface"))
+    origin, normal = _vec(surface.get("origin")), _vec(surface.get("normal"))
+    if surface.get("kind") != "plane" or origin is None or normal is None:
+        return None
+    return {"origin": list(origin), "normal": list(normal)}
+
+
+def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
+    span, sv = _tagged(v.get("span"))
+    sv = _dict(sv)
+    if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
+        extent = {"kind": "one_sided", "side": {"termination": _limit(sv.get("end"), values)}}
+    elif span == "between":
+        extent = {
+            "kind": "two_sided",
+            "first": {"termination": _limit(sv.get("end"), values)},
+            "second": {"termination": _limit(sv.get("start"), values)},
+        }
+    elif span == "symmetric" and sv.get("measure") == "per_side":
+        # The same amount on each side of the plane: two sides that follow one parameter. Measured in
+        # total, the amount would be both sides together, which no file has shown yet.
+        side = {"termination": _limit({"kind": "amount", "value": sv.get("amount")}, values)}
+        extent = {"kind": "two_sided", "first": side, "second": dict(side)}
+    else:
+        extent = {
+            "kind": f"{span} measured {sv.get('measure')}" if span == "symmetric" else span or "unknown"
+        }
+    direction, dv = _tagged(v.get("direction"))
+    reversed_ = direction == "profile_normal" and values.flag(_dict(dv).get("reversed")) is True
+    op = _operation(v.get("output"))
+    origin, ov = _tagged(v.get("origin"))
+    start: dict = {"kind": origin or "unknown"}
+    if origin == "offset":
+        # How far from the sketch plane the extrude starts, the way it runs (spec section 5 of CADIR
+        # 11 calls it the origin of the span): a dimension, so a parameter can drive it.
+        name, negated = values.parameter(ov)
+        start.update(length=values.number(ov), parameter=name, negated=negated)
+    body = _tagged(_dict(v.get("output")).get("body"))[0]
+    boolean, bv = _tagged(_dict(v.get("output")).get("boolean"))
+    targets = (_resolved(_dict(bv).get("targets"), "body") or []) if boolean == "apply" else []
+    return {
+        "definition": "extrude",
+        "body": body or "solid",
+        "profile": _sheet_profile(v.get("profile"), entities)
+        if body == "sheet"
+        else _profile(v.get("profile"), entities, loops, before),
+        "direction": {"kind": "reversed_profile_normal" if reversed_ else (direction or "unknown")},
+        "extent": extent,
+        "start": start,
+        "op": op,
+        "targets": targets,
+    }
+
+
+def _sheet_profile(profile: object, entities: dict[str, dict]) -> dict:
+    """A surface extrude's picks as groups of curves to sweep: `sketch_curves`, or `native`.
+
+    It picks curves (`sketch_entity`) and may pick regions too, whose rings are curves of the same
+    sketch. Fusion makes one body of the curves it picks and one of each region: read on a public
+    design, an extrude of four lines and the region they close declares two sheet bodies, the same
+    four walls each, and a later Delete Face cuts each of them.
+    """
+    kind, value = _tagged(_dict(profile).get("picks"))
+    picked: list[str] = []
+    groups: list[list[str]] = []
+    for pick in _list(value) if kind == "named" else []:
+        target, ident = _tagged(_dict(pick).get("target"))
+        if target == "sketch_entity" and isinstance(ident, str):
+            picked.append(ident)
+        elif target == "sketch_region":
+            ring = _dict(_dict(ident).get("region"))
+            uses = [*_list(ring.get("outer")), *(u for h in _list(ring.get("holes")) for u in _list(h))]
+            groups.append([e for u in uses if isinstance(e := _dict(u).get("entity"), str)])
+        else:
+            return {"kind": "native", "value": {"picks": []}}
+    groups = [g for g in (picked, *groups) if g]
+    sketches = {_dict(entities.get(c)).get("sketch") for g in groups for c in g}
+    if not groups or len(sketches) != 1 or not isinstance(next(iter(sketches)), str):
+        return {"kind": "native", "value": {"picks": []}}
+    return {"kind": "sketch_curves", "value": {"sketch": next(iter(sketches)), "groups": groups}}
+
+
+def _seeds(selection: object) -> tuple[str, list[dict]]:
+    """The picks of an edge selection and how they pick: `explicit` edges, a `rule`, or `named`."""
+    kind, value = _tagged(_dict(selection).get("picks"))
+    if kind == "named":
+        return "explicit", _list(value)
+    if kind == "rule":
+        terms = _list(_dict(value).get("terms"))
+        if len(terms) == 1 and _tagged(_dict(terms[0]).get("rule"))[0] == "explicit":
+            return "explicit", _list(_dict(terms[0]).get("seeds"))
+        rule, of = _tagged(_dict(terms[0]).get("rule")) if len(terms) == 1 else (None, None)
+        if rule == "of" and _tagged(of)[0] == "edge" and not _list(_dict(value).get("excluded")):
+            # every edge of the seeds, which are faces: Fusion's pick of a face for a fillet
+            return "edges_of", _list(_dict(terms[0]).get("seeds"))
+        return "rule", []
+    return kind or "unknown", []
+
+
+def _edges(fid: str, selection: object, topologies: dict[str, dict], before: dict) -> dict:
+    """An edge set as the IR 10 historical group, with a point inside each edge the file gives one for.
+
+    CADIR 11 names each edge of an explicit set with a witness that carries a point on it, beside the
+    edge it resolved to in the input state. That point is what IR 10's `edge_geometry` gave and what
+    `solid.fillet` takes. An edge the file could not resolve still counts, and has no point.
+    """
+    how, seeds = _seeds(selection)
+    if how == "edges_of":
+        return _edges_of_faces(fid, seeds, topologies, before)
+    if how != "explicit" or not seeds:
+        return {"kind": how}
+    state = f"{fid}#input"
+    entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
+    names = []
+    for i, seed in enumerate(seeds):
+        seed = _dict(seed)
+        pieces = _pieces(seed, before)
+        if pieces:
+            # One edge of the pick, split in the input state: every piece is rounded (read on a
+            # private design, the state after the chamfer has a face for each piece).
+            for edge, point in pieces:
+                names.append(edge)
+                entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+            continue
+        resolved = [r for r in _list(seed.get("resolved")) if _tagged(r)[0] == "edge"]
+        name = _tagged(resolved[0])[1] if len(resolved) == 1 else f"{fid}#edge{i}"
+        names.append(name)
+        point = _dict(seed.get("witness")).get("point")
+        if len(resolved) == 1 and isinstance(point, dict):
+            entry["edge_geometry"].append({"edge": name, "interior": point, "faces": []})
+    return {"kind": "historical", "value": {"state": state, "edges": names}}
+
+
+def _pieces(seed: dict, before: dict) -> list[tuple[str, dict]]:
+    """The pieces of an edge a seed names that the input state holds split, with a point in each.
+
+    cadmpeg leaves such a seed unresolved for `multiple_candidates` and lists the candidates. Empty
+    unless every candidate is an edge of the state with a point to read.
+    """
+    resolution = _dict(seed.get("resolution"))
+    if resolution.get("reason") != "multiple_candidates":
+        return []
+    edges = [_tagged(c)[1] for c in _list(resolution.get("candidates")) if _tagged(c)[0] == "edge"]
+    points = [_edge_interior(before, e) if e in (before.get("edges") or {}) else None for e in edges]
+    if not edges or not all(points):
+        return []
+    return list(zip(edges, points))
+
+
+def _edges_of_faces(fid: str, seeds: list, topologies: dict[str, dict], before: dict) -> dict:
+    """Every edge that bounds the seed faces in the feature's input state, with a point inside each.
+
+    The rule names faces, and their loops in the input state give the edges, as for a shell's removed
+    face. A face the state does not hold, or an edge whose point cannot be read, leaves the set to
+    the measured path: a partial set would round fewer edges than Fusion did.
+    """
+    held = before.get("faces") or {}
+    faces = [
+        _tagged(r)[1] for seed in seeds for r in _list(_dict(seed).get("resolved")) if _tagged(r)[0] == "face"
+    ]
+    if not faces or len(faces) != len(seeds) or any(f not in held for f in faces):
+        return {"kind": "rule"}
+    edges = list(dict.fromkeys(e for f in faces for e in _face_edges(before, f)))
+    points = [_edge_interior(before, e) for e in edges]
+    if not edges or not all(points):
+        return {"kind": "rule"}
+    state = f"{fid}#input"
+    entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
+    for edge, point in zip(edges, points):
+        entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": []})
+    return {"kind": "historical", "value": {"state": state, "edges": edges}}
+
+
+def _fillet(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
+    groups = []
+    for s in _list(v.get("sets")):
+        s = _dict(s)
+        size, sizev = _tagged(_dict(s.get("section")).get("size"))
+        radius = values.number(sizev) if size == "radius" else None
+        group = {"edges": _edges(fid, s.get("edges"), topologies, before)}
+        group["radius"] = (
+            {"kind": "constant", "radius": radius} if radius is not None else {"kind": size or "unknown"}
+        )
+        groups.append(group)
+    return {"definition": "fillet", "groups": groups}
+
+
+def _chamfer(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
+    groups = []
+    for s in _list(v.get("sets")):
+        s = _dict(s)
+        size, sizev = _tagged(s.get("size"))
+        if size == "distance":
+            spec = {"kind": "distance", "distance": values.number(sizev)}
+        elif size == "distance_angle":
+            spec = {
+                "kind": "distance_angle",
+                "distance": values.number(_dict(sizev).get("distance")),
+                "angle": values.number(_dict(sizev).get("angle")),
+            }
+        elif size == "distances":
+            # Two distances, which IR 10's `two_distances` was not (its second was an angle): kept
+            # under their own name, each with the parameter driving it, and `flip`, which says which
+            # face takes the first.
+            first, second = _dict(sizev).get("first"), _dict(sizev).get("second")
+            spec = {
+                "kind": "distances",
+                "first": values.number(first),
+                "second": values.number(second),
+                "first_parameter": values.parameter(first)[0],
+                "second_parameter": values.parameter(second)[0],
+                "flip": values.flag(s.get("flip")) is True,
+            }
+        else:
+            spec = {"kind": size or "unknown"}
+        groups.append({"edges": _edges(fid, s.get("edges"), topologies, before), "spec": spec})
+    return {"definition": "chamfer", "groups": groups}
+
+
+def _datum(v: dict) -> dict:
+    element, ev = _tagged(v.get("element"))
+    resolved = _dict(_dict(ev).get("resolved"))
+    if element == "plane":
+        frame = {
+            "origin": resolved.get("origin"),
+            "normal": resolved.get("normal"),
+            "u_axis": resolved.get("x_axis"),
+        }
+        return {"definition": "datum_plane", "frame": frame if resolved else None}
+    if element == "axis":
+        return {
+            "definition": "datum_axis",
+            "origin": resolved.get("origin"),
+            "direction": resolved.get("direction"),
+        }
+    return {"definition": f"datum_{element or 'unknown'}"}
+
+
+def _pattern(v: dict, values: _Values, before: dict) -> dict:
+    seeds = _dict(v.get("seeds"))
+    layout, lv = _tagged(v.get("layout"))
+    # A body seed names its bodies by a selection of its own, `bodies`.
+    bodies = _resolved(seeds.get("bodies"), "body") or []
+    # The layout resolves its own geometry where its construction states the resolved value.
+    resolved = any(isinstance(part, dict) and part.get("resolved") for part in _dict(lv).values())
+    # A feature seed names the features it repeats by their results.
+    how, picks = _tagged(_dict(seeds.get("features")).get("picks"))
+    copied = [
+        _tagged(_dict(p).get("target"))[1]
+        for p in (_list(picks) if how == "named" else [])
+        if _tagged(_dict(p).get("target"))[0] == "feature_result"
+    ]
+    seed = {
+        "kind": seeds.get("kind") or "unknown",
+        "value": {"value": {"bodies": bodies, "features": [f for f in copied if isinstance(f, str)]}},
+    }
+    return {
+        "definition": "pattern",
+        "seeds": [seed],
+        "pattern": {
+            "form": layout or "unknown",
+            "kind": "resolved" if resolved else "unresolved",
+            **_mirror_plane(layout, lv),
+            **_circular(layout, lv, values),
+            "join": seeds.get("join") is True,
+        },
+        "faces": _seed_faces(seeds, before) if seeds.get("kind") == "faces" else {},
+    }
+
+
+def _seed_faces(seeds: dict, before: dict) -> dict:
+    """A face seed, read as an offset's faces are: each face's surface in the input state and body."""
+    faces = _resolved(seeds, "face") or []
+    held = [f for f in faces if f in before["faces"]]
+    every = len(held) == len(faces)
+    return {
+        "faces": faces,
+        "surfaces": [_surface_of(before, f) for f in held] if every else [],
+        "bodies": [_body_of_face(before, f) for f in held] if every else [],
+    }
+
+
+def _circular(layout: object, value: object, values: _Values) -> dict:
+    """A circular layout's resolved axis, count and angle (radians), with the parameters they name."""
+    if layout != "circular":
+        return {}
+    axis = _dict(_dict(_dict(value).get("axis")).get("resolved"))
+    spacing, sv = _tagged(_dict(_dict(value).get("angular")).get("spacing"))
+    sv = _dict(sv) if spacing == "span" else {}
+    origin, direction = _vec(axis.get("origin")), _vec(axis.get("direction"))
+    return {
+        "axis": {"origin": list(origin), "direction": list(direction)} if origin and direction else None,
+        "count": values.number(sv.get("count")),
+        "count_param": values.parameter(sv.get("count"))[0],
+        "angle": values.number(sv.get("span")),
+        "angle_param": values.parameter(sv.get("span"))[0],
+    }
+
+
+def _mirror_plane(layout: object, value: object) -> dict:
+    """A mirror's resolved plane as a point and a normal, or nothing for any other layout."""
+    plane = _dict(_dict(_dict(value).get("plane")).get("resolved"))
+    origin, normal = _vec(plane.get("origin")), _vec(plane.get("normal"))
+    if layout != "mirror" or origin is None or normal is None:
+        return {}
+    return {"origin": list(origin), "normal": list(normal)}
+
+
+def _stored(v: dict, meshes: dict[str, dict]) -> dict:
+    origin, _ = _tagged(v.get("origin"))
+    bodies = [b for b in _list(v.get("bodies")) if isinstance(b, str)]
+    if origin == "base" and bodies:
+        return {"definition": "base_feature", "bodies": {"kind": "resolved", "value": {"bodies": bodies}}}
+    # A mesh base feature contributes tessellations and no body: the mesh is what it holds.
+    held = [meshes.get(t) for t in _list(v.get("tessellations"))]
+    if origin == "base" and held and all(held):
+        return {"definition": "mesh_base_feature", "meshes": held}
+    return {"definition": "native", "kind": f"stored:{origin or 'unknown'}"}
+
+
+def _root_meshes(model: dict, root: object) -> dict[str, dict]:
+    """The tessellations the root definition holds, by id, as vertices and triangles in millimetres.
+
+    Only the root's: a mesh of another definition sits wherever that component is placed, which this
+    does not read. A mesh with a triangle naming a vertex it does not list is left out.
+    """
+    out = {}
+    for t in _list(model.get("tessellations")):
+        t = _dict(t)
+        if _dict(t.get("of")).get("definition") != root or not isinstance(t.get("id"), str):
+            continue
+        mesh = _dict(t.get("mesh"))
+        vertices = [_vec(p) for p in _list(mesh.get("vertices"))]
+        triangles = [_list(_dict(tri).get("corners")) for tri in _list(mesh.get("triangles"))]
+        if not vertices or not triangles or not all(vertices):
+            continue
+        if any(
+            len(c) != 3 or not all(isinstance(i, int) and 0 <= i < len(vertices) for i in c)
+            for c in triangles
+        ):
+            continue
+        out[t["id"]] = {"vertices": vertices, "triangles": triangles}
+    return out
+
+
+def _resolved(selection: object, kind: str) -> list[str] | None:
+    """The ids of `kind` a selection resolved to, or None where a pick did not resolve to one.
+
+    Named picks are the set. A rule selection lists the set it resolved to once its rules have
+    propagated and its exclusions are taken out, which is what is read; one that lists none is None.
+    """
+    how, picks = _tagged(_dict(selection).get("picks"))
+    if how == "rule" and isinstance(_dict(picks).get("resolved"), list):
+        picks = _dict(picks)["resolved"]
+    elif how != "named":
+        return None
+    out = []
+    for pick in _list(picks):
+        found = [r for r in _list(_dict(pick).get("resolved")) if _tagged(r)[0] == kind]
+        if len(found) != 1 or not isinstance(_tagged(found[0])[1], str):
+            return None
+        out.append(_tagged(found[0])[1])
+    return out
+
+
+def _operation(output: object) -> str:
+    """The boolean an output applies, in IR 10's words: `new_body` or the op (`join`, `cut`, ...)."""
+    boolean, bv = _tagged(_dict(output).get("boolean"))
+    if boolean == "new_body":
+        return "new_body"
+    op = _tagged(_dict(bv).get("op"))[0] if boolean == "apply" else None
+    return op or "unknown"
+
+
+def _loft(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
+    """A loft as IR 10 gave it: each section the sketch its picked region lies in, the picks beside it.
+
+    A section is a profile of sketch regions (CADIR 11 spec section 6.3); one whose picks are not the
+    regions of a single sketch keeps the kind `_profile` gave it, which no mapper takes as a section.
+    CADIR 11 has no ruled or linearize switch on a loft, so both read false.
+    """
+    sections = []
+    for section in _list(v.get("sections")):
+        form = _dict(_dict(section).get("form"))
+        profile = (
+            _profile(form, entities, loops, before)
+            if form.get("kind") == "profile"
+            else {"kind": form.get("kind")}
+        )
+        kind, pv = profile.get("kind") or "unknown", _dict(profile.get("value"))
+        if kind == "sketch_regions":
+            sections.append({"kind": "sketch", "value": pv.get("sketch"), "picks": pv.get("picks")})
+        else:
+            sections.append({"kind": kind, "value": ""})
+    guides, cross = _list(v.get("guides")), _list(v.get("cross"))
+    shape = _dict(v.get("shape"))
+    body, _ = _tagged(_dict(v.get("output")).get("body"))
+    return {
+        "definition": "loft",
+        "sections": sections,
+        "guidance": {"kind": "guides", "path": guides}
+        if guides
+        else {"kind": "cross", "path": cross}
+        if cross
+        else {"kind": "none"},
+        "op": _operation(v.get("output")),
+        "closed": values.flag(shape.get("closed")) is True,
+        "solid": body == "solid",
+    }
+
+
+def _revolve(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
+    """A revolve in IR 10's `construction` form: profile, axis, extent and solid, the operation beside them."""
+    span, sv = _tagged(v.get("span"))
+    sv = _dict(sv)
+    extent: dict = {"kind": span or "unknown"}
+    if span == "between" and _tagged(sv.get("start"))[0] == "at_origin":
+        end, ev = _tagged(sv.get("end"))
+        # A through-all span of a revolve is a full turn (spec section 6.3, Spans and limits).
+        angle = 2 * math.pi if end == "through_all" else values.number(ev) if end == "amount" else None
+        termination = {"kind": "angle", "angle": angle} if angle is not None else {"kind": end or "unknown"}
+        extent = {"kind": "one_sided", "termination": termination}
+    resolved = _dict(_dict(v.get("axis")).get("resolved"))
+    op = _operation(v.get("output"))
+    body, _ = _tagged(_dict(v.get("output")).get("body"))
+    profile = _profile(v.get("profile"), entities, loops, before)
+    return {
+        "definition": "revolve",
+        "construction": {
+            "state": "resolved" if resolved else "unresolved",
+            "profile": profile,
+            "axis": {"origin": resolved.get("origin"), "direction": resolved.get("direction")},
+            "extent": extent,
+            "solid": body == "solid",
+        },
+        "op": op,
+    }
+
+
+def _combine(v: dict) -> dict:
+    targets = _resolved(v.get("target"), "body")
+    # Each tool as the body it resolved to, or None where cadmpeg left the pick native.
+    tools = [
+        next((_tagged(r)[1] for r in _list(_dict(p).get("resolved")) if _tagged(r)[0] == "body"), None)
+        for p in _list(_tagged(_dict(v.get("tools")).get("picks"))[1])
+    ]
+    target = (
+        {"kind": "resolved_set", "value": {"members": [{"body": b} for b in targets]}}
+        if targets
+        else {"kind": "native", "value": {}}
+    )
+    return {
+        "definition": "combine",
+        "op": _tagged(v.get("op"))[0],
+        "operands": {"target": target, "tools": {"value": tools}},
+        "keep_tools": v.get("tools_after") == "kept",
+    }
+
+
+def _thickness(thickness: object, values: _Values) -> tuple[float | None, bool]:
+    """A shell's wall and whether it lies outside the material, where the file states one side only."""
+    kind, tv = _tagged(thickness)
+    tv = _dict(tv)
+    if kind == "one_side":
+        side, _ = _tagged(tv.get("side"))
+        return values.number(tv.get("value")), side == "outside"
+    if kind == "offsets":
+        outside, inside = values.number(tv.get("outside")) or 0.0, values.number(tv.get("inside")) or 0.0
+        if (outside == 0.0) != (inside == 0.0):
+            return (inside or outside), outside != 0.0
+    return None, False
+
+
+def _vec(value: object) -> tuple[float, float, float] | None:
+    v = _dict(value)
+    x, y, z = (_number(v.get(k)) for k in "xyz")
+    return (x, y, z) if x is not None and y is not None and z is not None else None
+
+
+def _edge_interior(state: dict, edge_id: object) -> dict | None:
+    """A point inside a B-rep edge: its carrier curve at the middle of the edge's parameter range."""
+    points = _edge_points(state, edge_id, [0.5])
+    return dict(zip("xyz", points[0])) if points else None
+
+
+def _edge_points(state: dict, edge_id: object, steps: list[float]) -> list[tuple] | None:
+    """Points of a B-rep edge at these fractions of its parameter range, or None.
+
+    A line at `origin + t * direction`, a circle at angle t from its reference direction about its
+    axis (CADIR 11 spec section 4.2), a NURBS at its own parameter t (`nurbs_at`): a closed one
+    cadmpeg flags `periodic` comes clamped all the same (read on a public design's shell edge: 155
+    poles, the first and last equal, 161 knots), and one whose knots do not fit its poles gives none.
+    Any other curve gives none: its parameter is not read here.
+    """
+    carrier = _dict(_dict(state["edges"].get(edge_id)).get("carrier"))
+    bounds = _list(carrier.get("param_range"))
+    kind, curve = _tagged(
+        _dict(_dict(state["curves"].get(carrier.get("curve"))).get("geometry")).get("value")
+    )
+    if len(bounds) != 2 or any(_number(b) is None for b in bounds):
+        return None
+    ts = [bounds[0] + s * (bounds[1] - bounds[0]) for s in steps]
+    curve = _dict(curve)
+    if kind == "line":
+        origin, direction = _vec(curve.get("origin")), _vec(curve.get("direction"))
+        if origin is None or direction is None:
+            return None
+        return [tuple(o + t * d for o, d in zip(origin, direction)) for t in ts]
+    elif kind == "circle":
+        center, axis, ref = (
+            _vec(curve.get("center")),
+            _vec(curve.get("axis")),
+            _vec(curve.get("ref_direction")),
+        )
+        radius = _number(curve.get("radius"))
+        if center is None or axis is None or ref is None or radius is None:
+            return None
+        side = _cross3(axis, ref)
+        return [
+            tuple(c + radius * (math.cos(t) * r + math.sin(t) * s) for c, r, s in zip(center, ref, side))
+            for t in ts
+        ]
+    elif kind == "nurbs":
+        return _nurbs_points(curve, ts)
+    return None
+
+
+def _nurbs_points(curve: dict, ts: list[float]) -> list[tuple] | None:
+    """A B-rep NURBS curve at these parameters: polynomial poles are bare points, rational ones
+    `{point, weight}`."""
+    poles_kind, _ = _tagged(curve.get("poles"))
+    points = _list(_dict(curve.get("poles")).get("points"))
+    rational = poles_kind == "rational"
+    poles = [_vec(_dict(p).get("point") if rational else p) for p in points]
+    weights = [_number(_dict(p).get("weight")) if rational else 1.0 for p in points]
+    knots = [_number(k) for k in _list(curve.get("knots"))]
+    degree = curve.get("degree")
+    if (
+        not isinstance(degree, int)
+        or any(p is None for p in poles)
+        or any(v is None for v in (*weights, *knots))
+    ):
+        return None
+    try:
+        return nurbs_at(degree, knots, poles, weights, ts)
+    except UnsupportedGeometry:
+        return None
+
+
+# How many points a curved edge is drawn with when a face's boundary is turned into a polygon.
+_EDGE_SAMPLES = 8
+# How far apart a witness plane and a face's plane may sit and still be the same plane, in mm.
+_PLANE_DUST = 1e-6
+
+
+def _plane_of(state: dict, face: str) -> tuple[tuple, tuple, tuple] | None:
+    """A planar face's plane: a point on it, its outward normal and the surface's u axis, or None."""
+    record = _dict(state["faces"].get(face))
+    kind, plane = _tagged(
+        _dict(_dict(state["surfaces"].get(record.get("surface"))).get("geometry")).get("value")
+    )
+    plane = _dict(plane)
+    origin, normal, u_axis = _vec(plane.get("origin")), _vec(plane.get("normal")), _vec(plane.get("u_axis"))
+    if kind != "plane" or origin is None or normal is None or u_axis is None:
+        return None
+    if record.get("sense") == "reversed":
+        normal = tuple(-c for c in normal)
+    return origin, normal, u_axis
+
+
+def _face_profile(state: dict, face: str) -> dict | None:
+    """A planar face as an extrude profile: a point inside it, its outward normal and its body.
+
+    The point is found the way a sketch region's is: each loop of the face drawn as a polygon in the
+    face's plane (its edges in the order its coedges run them), and `interior_point` asked for a point
+    inside the largest and outside the others. None for a face this cannot draw.
+    """
+    plane = _plane_of(state, face) if face in state["faces"] else None
+    if plane is None:
+        return None
+    origin, normal, u_axis = plane
+    v_axis = _cross3(normal, u_axis)
+
+    def flat(q) -> tuple[float, float]:
+        return (
+            sum((p - o) * u for p, o, u in zip(q, origin, u_axis)),
+            sum((p - o) * v for p, o, v in zip(q, origin, v_axis)),
+        )
+
+    rings = []
+    # How far the chords stray from the curves they stand for: each edge is also read halfway
+    # between its samples, and the point is kept twice that far from every chord.
+    stray = 0.0
+    for loop in _list(_dict(_dict(state["faces"][face]).get("loops")).get("loops")):
+        ring = []
+        for c in _list(_dict(_dict(state["loops"].get(loop)).get("boundary")).get("coedges")):
+            coedge = _dict(state["coedges"].get(c))
+            steps = [i / (2 * _EDGE_SAMPLES) for i in range(2 * _EDGE_SAMPLES + 1)]
+            if coedge.get("sense") == "reversed":
+                steps = [1 - s for s in steps]
+            points = _edge_points(state, coedge.get("edge"), steps)
+            if points is None:
+                return None
+            drawn = [flat(q) for q in points]
+            for a, mid, b in zip(drawn[0::2], drawn[1::2], drawn[2::2]):
+                stray = max(stray, segment_distance(mid, a, b))
+            ring += drawn[0:-1:2]
+        if len(ring) < 3:
+            return None
+        rings.append(ring)
+    if not rings:
+        return None
+    rings.sort(key=polygon_area, reverse=True)
+    inside = interior_point(rings[0], [], excluded=rings[1:], clearance=2 * stray)
+    if inside is None:
+        return None
+    point = [o + inside[0] * u + inside[1] * v for o, u, v in zip(origin, u_axis, v_axis)]
+    return {"face": face, "point": point, "normal": list(normal), "body": _body_of_face(state, face)}
+
+
+def _witnessed_face(state: dict, witness: object) -> str | None:
+    """The one face of the state lying in the plane a pick's witness gives, or None."""
+    surface = _dict(_dict(witness).get("surface"))
+    origin, normal = _vec(surface.get("origin")), _vec(surface.get("normal"))
+    if surface.get("kind") != "plane" or origin is None or normal is None:
+        return None
+    found = []
+    for face in state["faces"]:
+        plane = _plane_of(state, face)
+        if plane is None:
+            continue
+        o, n, _ = plane
+        if abs(abs(sum(a * b for a, b in zip(n, normal))) - 1.0) > _PLANE_DUST:
+            continue
+        if abs(sum((a - b) * c for a, b, c in zip(origin, o, n))) <= _PLANE_DUST:
+            found.append(face)
+    return found[0] if len(found) == 1 else None
+
+
+def _cross3(a, b) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _face_edges(state: dict, face: str) -> list[str]:
+    loops = _dict(_dict(state["faces"].get(face)).get("loops")).get("loops")
+    coedges = [
+        c
+        for loop in _list(loops)
+        for c in _list(_dict(_dict(state["loops"].get(loop)).get("boundary")).get("coedges"))
+    ]
+    return [_dict(state["coedges"].get(c)).get("edge") for c in coedges]
+
+
+def _shell(fid: str, v: dict, values: _Values, topologies: dict, before: dict) -> dict:
+    """A shell with its removed faces named in its input state, and the edges that bound them there.
+
+    The mapper finds the face by the plane its bounding edges share, which IR 10 gave as
+    `edge_geometry`; CADIR 11 names the face, and its loops in the input state give the edges. A face
+    with an edge whose point cannot be read gets none, as IR 10 gave none without geometry for all.
+    """
+    thickness, outward = _thickness(v.get("thickness"), values)
+    faces = _resolved(v.get("removed"), "face")
+    if faces is None:
+        # A removed face the file does not resolve is not the same as no face removed at all.
+        return {
+            "definition": "shell",
+            "thickness": thickness,
+            "outward": outward,
+            "removed_faces": {"kind": "native"},
+        }
+    state = f"{fid}#input"
+    entry = topologies.setdefault(state, {"id": state, "input_of": fid, "edge_geometry": []})
+    entry.setdefault("edge_geometry", [])
+    for face in faces:
+        edges = _face_edges(before, face) if face in before["faces"] else []
+        points = [_edge_interior(before, e) for e in edges]
+        if edges and all(points):
+            for edge, point in zip(edges, points):
+                entry["edge_geometry"].append({"edge": edge, "interior": point, "faces": [face]})
+    # A point inside each removed face names it whatever plane it lies in and however many faces
+    # share that plane, which the plane of its edges does not; only when every face has one.
+    profiles = [_face_profile(before, face) for face in faces]
+    inside = [p["point"] for p in profiles if p is not None]
+    return {
+        "definition": "shell",
+        "thickness": thickness,
+        "outward": outward,
+        "removed_faces": {"kind": "historical", "value": {"state": state, "faces": faces}},
+        "face_points": inside if faces and len(inside) == len(faces) else [],
+    }
+
+
+def _offset(v: dict, values: _Values, before: dict) -> dict:
+    sets = _list(v.get("sets"))
+    result, _ = _tagged(v.get("result"))
+    if result != "move" or len(sets) != 1:
+        return {"definition": "native", "kind": f"offset:{result or 'unknown'}"}
+    faces = _dict(_dict(sets[0]).get("faces"))
+    distance = _dict(sets[0]).get("distance")
+    moved = _resolved(faces, "face") or []
+    held = [f for f in moved if f in before["faces"]]
+    return {
+        "definition": "move_face",
+        "motion": {
+            "kind": "offset",
+            "distance": values.number(distance),
+            "parameter": values.parameter(distance)[0],
+        },
+        "faces": {
+            "kind": _tagged(faces.get("picks"))[0] or "unknown",
+            "faces": moved,
+            # Each face as the surface it lies on in the input state, and its body: what the mapper
+            # finds the face of the rebuilt body by. Empty unless the state holds every one.
+            "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(moved) else [],
+            "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(moved) else [],
+        },
+    }
+
+
+def _delete_faces(v: dict, before: dict) -> dict:
+    """A Delete Face as a motion of kind `delete`: its faces read as an offset's are, and `heal`."""
+    deleted = _resolved(v.get("faces"), "face") or []
+    held = [f for f in deleted if f in before["faces"]]
+    return {
+        "definition": "delete_faces",
+        "motion": {"kind": "delete"},
+        "faces": {
+            "kind": _tagged(_dict(v.get("faces")).get("picks"))[0] or "unknown",
+            "faces": deleted,
+            "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(deleted) else [],
+            "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(deleted) else [],
+        },
+        "heal": _tagged(v.get("heal"))[0] or "",
+    }
+
+
+def _surface_of(state: dict, face: str) -> dict:
+    """The surface a face lies on, as the fields that identify it: a plane's point and normal, a
+    cylinder's axis and radius, a sphere's centre and radius; only the kind for any other."""
+    record = _dict(state["faces"].get(face))
+    kind, surface = _tagged(
+        _dict(_dict(state["surfaces"].get(record.get("surface"))).get("geometry")).get("value")
+    )
+    surface = _dict(surface)
+    if kind == "plane":
+        plane = {"kind": kind, "origin": _vec(surface.get("origin")), "normal": _vec(surface.get("normal"))}
+        # A plane holds any number of faces: a point inside this one, from its own boundary.
+        drawn = _face_profile(state, face)
+        return {**plane, "inside": drawn["point"]} if drawn is not None else plane
+    if kind == "cylinder":
+        fields = {"origin": _vec(surface.get("origin")), "axis": _vec(surface.get("axis"))}
+        return {"kind": kind, **fields, "radius": _number(surface.get("radius"))}
+    if kind == "sphere":
+        return {"kind": kind, "center": _vec(surface.get("center")), "radius": _number(surface.get("radius"))}
+    return {"kind": kind or "unknown"}
+
+
+def _body_of_face(state: dict, face: str) -> str | None:
+    shell = _dict(state["shells"].get(_dict(state["faces"].get(face)).get("shell")))
+    body = _dict(state["regions"].get(shell.get("region"))).get("body")
+    return body if isinstance(body, str) else None
+
+
+def _delete_bodies(v: dict) -> dict:
+    bodies = _resolved(v.get("bodies"), "body")
+    retain, _ = _tagged(v.get("retain"))
+    operand = {"kind": "resolved", "value": {"bodies": bodies}} if bodies is not None else {"kind": "native"}
+    return {"definition": "delete_body", "bodies": operand, "mode": retain or ""}
+
+
+def _definition(
+    fid: str,
+    f: dict,
+    values: _Values,
+    entities: dict,
+    loops: dict,
+    topologies: dict,
+    before: dict,
+    meshes: dict,
+) -> dict:
+    kind, value = _tagged(_dict(f.get("definition")).get("operation"))
+    v = _dict(value)
+    if kind == "sketch":
+        return {"definition": "sketch", "sketch": {"space": "planar", "sketch": value}}
+    if kind == "extrude":
+        return _extrude(v, values, entities, loops, before)
+    if kind == "fillet":
+        return _fillet(fid, v, values, topologies, before)
+    if kind == "chamfer":
+        return _chamfer(fid, v, values, topologies, before)
+    if kind == "datum":
+        return _datum(v)
+    if kind == "pattern":
+        return _pattern(v, values, before)
+    if kind == "stored":
+        return _stored(v, meshes)
+    if kind == "loft":
+        return _loft(v, values, entities, loops, before)
+    if kind == "revolve":
+        return _revolve(v, values, entities, loops, before)
+    if kind == "combine":
+        return _combine(v)
+    if kind == "shell":
+        return _shell(fid, v, values, topologies, before)
+    if kind == "offset":
+        return _offset(v, values, before)
+    if kind == "delete_faces":
+        return _delete_faces(v, before)
+    if kind == "delete_bodies":
+        return _delete_bodies(v)
+    if kind == "primitive":
+        return _primitive(v, values)
+    # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the
+    # parser sees an opaque definition and the conversion reports the feature (see the lot report for
+    # the kinds and their spec sections).
+    return {"definition": "native", "kind": kind or "unknown"}
+
+
+def _primitive(v: dict, values: _Values) -> dict:
+    """A primitive solid: its size and the placement CADIR 11 resolves for it (a cylinder only).
+
+    The size binds parameters (a cylinder's radius may be given as its diameter), and the placement
+    is the frame the solid stands in: a cylinder's base circle centred on its origin, its height
+    along its z axis. IR 10 gave the size and no placement at all.
+    """
+    shape, sv = _tagged(_dict(v.get("shape")))
+    sv = _dict(sv)
+    solid: dict = {"kind": shape or "unknown", "op": _operation(v.get("output"))}
+    if shape == "cylinder":
+        how, size = _tagged(sv.get("radius"))
+        across = values.number(size)
+        height = values.number(sv.get("height"))
+        solid.update(
+            radius=(across / 2 if how == "diameter" else across) if across is not None else None,
+            height=height,
+            radius_parameter=values.parameter(size)[0],
+            diameter=how == "diameter",
+            height_parameter=values.parameter(sv.get("height"))[0],
+        )
+    frame = _dict(_dict(v.get("placement")).get("resolved"))
+    origin, axis = _vec(frame.get("origin")), _vec(frame.get("z_axis"))
+    if origin is not None and axis is not None:
+        solid.update(base=[float(c) for c in origin], axis=[float(c) for c in axis])
+    return {"definition": "primitive", "solid": solid}
+
+
+def _timeline(design: dict) -> list[str]:
+    """Feature ids in history order: each scope's root containers, members in order, nested ones inside."""
+    containers = {}
+    for c in _list(design.get("containers")):
+        _, value = _tagged(c)
+        value = _dict(value) or _dict(c)
+        if isinstance(value.get("id"), str):
+            containers[value["id"]] = value
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def walk(cid: str) -> None:
+        if cid in seen or cid not in containers:
+            return
+        seen.add(cid)
+        for member in _list(containers[cid].get("members")):
+            kind, ident = _tagged(member)
+            if kind == "feature" and isinstance(ident, str):
+                out.append(ident)
+            elif kind == "container" and isinstance(ident, str):
+                walk(ident)
+
+    for scope in _list(design.get("scopes")):
+        for root in _list(_dict(scope).get("roots")):
+            walk(root)
+    for cid in containers:
+        walk(cid)
+    return out
+
+
+def _parameter(p: dict) -> dict:
+    kind, kv = _tagged(p.get("kind"))
+    if kind == "quantity":
+        q = _dict(kv)
+        quantity = _QUANTITIES.get(
+            tuple(q.get(k, 0) for k in ("length", "mass", "angle", "time")), "quantity"
+        )
+    else:
+        quantity = kind or ""
+    definition, dv = _tagged(p.get("definition"))
+    expression = _dict(_tagged(dv)[1]).get("text") if definition == "expression" else None
+    _, cached = _tagged(p.get("value"))
+    owner_kind, owner = _tagged(p.get("owner"))
+    return {
+        "id": p.get("id"),
+        "name": p.get("name"),
+        "owner": owner if owner_kind == "feature" else None,
+        "expression": expression if isinstance(expression, str) else "",
+        "value": {"kind": quantity, "value": cached},
+    }
+
+
+def _binding(b: dict) -> dict:
+    kind, ident = _tagged(_dict(b.get("target")).get("entity"))
+    return {"appearance": b.get("appearance"), "target": {"kind": kind, "id": ident}}
+
+
+def _occurrences(model: dict, root: object) -> list[dict]:
+    """Occurrences with the parent IR 10 named: the occurrence of the definition that lists them.
+
+    CADIR 11 gives the root definition no occurrence; IR 10 gave it one, first, and the mappers walk
+    a component's Fusion path up to it. So where there is a tree, the root gets an identity
+    occurrence of its own, and what the root lists is placed in it.
+    """
+    definitions = [d for d in _list(model.get("product_definitions")) if isinstance(d, dict)]
+    owner = {o: d.get("id") for d in definitions for o in _list(d.get("occurrences"))}
+    position = {o: i for d in definitions for i, o in enumerate(_list(d.get("occurrences")))}
+    records = [o for o in _list(model.get("occurrences")) if isinstance(o, dict)]
+    if records and isinstance(root, str):
+        identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+        records = [{"id": f"{root}#occurrence", "prototype": root, "transform": identity}, *records]
+    instancing: dict[str, list[str]] = {}
+    for o in records:
+        instancing.setdefault(o.get("prototype"), []).append(o.get("id"))
+    out = []
+    for o in records:
+        parents = instancing.get(owner.get(o.get("id")), [])
+        out.append(
+            {
+                "id": o.get("id"),
+                "prototype": {"definition": o.get("prototype")},
+                "parent": {"kind": "occurrence", "occurrence": parents[0]}
+                if len(parents) == 1
+                else {"kind": "design"},
+                "ordinal": position.get(o.get("id"), 0),
+                "transform": o.get("transform"),
+                # CADIR 11 folds the scale into the 3x4 transform, which is the whole placement.
+                "scale": [1.0, 1.0, 1.0],
+            }
+        )
+    return out
+
+
+def translate(doc: dict) -> dict:
+    """The reader's internal record shape for a CADIR 11 document (see the module docstring)."""
+    design, geometry, model = _dict(doc.get("design")), _dict(doc.get("geometry")), _dict(doc.get("model"))
+    values = _Values(_list(design.get("parameters")))
+    entities = {e.get("id"): _entity(e) for e in _list(design.get("sketch_entities")) if isinstance(e, dict)}
+    loops: dict[str, list[list[dict]]] = {}
+    topologies: dict[str, dict] = {}
+    states = _States(design, geometry)
+    root = next((_dict(s).get("definition") for s in _list(design.get("scopes"))), None)
+    meshes = _root_meshes(model, root)
+    shown = _sketch_visibility(_dict(_dict(doc.get("native")).get("f3d")).get("design_sketch_placements"))
+    raw = {
+        f["id"]: f
+        for f in _list(design.get("features"))
+        if isinstance(f, dict) and isinstance(f.get("id"), str)
+    }
+    order = [i for i in _timeline(design) if i in raw]
+    order += [i for i in raw if i not in order]
+    features = []
+    before = {arena: {} for arena in _ARENAS.values()}
+    for ordinal, ident in enumerate(order):
+        f = raw[ident]
+        record = {
+            "id": ident,
+            "ordinal": ordinal,
+            "suppressed": values.flag(f.get("suppressed")) is True,
+            "definition": _definition(ident, f, values, entities, loops, topologies, before, meshes),
+        }
+        label = feature_label(ident)
+        if isinstance(f.get("name"), str):
+            record["name"] = f["name"]
+        if label is not None:
+            record["source_tag"] = label[0]
+        if isinstance(f.get("component"), str):
+            record["product_definition"] = f["component"]
+        after = states.at(ident)
+        if after is not None:
+            old, new = states.signatures(before), states.signatures(after)
+            # A wire body holds only edges Fusion keeps aside: never a body a later feature builds on,
+            # and listed among the outputs it took the name of the solid built beside it.
+            record["outputs_known"] = True
+            record["outputs"] = [
+                b
+                for b in after["bodies"]
+                if old.get(b) != new[b] and _dict(after["bodies"][b]).get("kind") != "wire"
+            ]
+            entry = topologies.setdefault(f"{ident}#input", {"id": f"{ident}#input", "input_of": ident})
+            entry["bodies"] = list(before["bodies"])
+            entry["faces"] = list(before["faces"])
+            before = after
+        features.append(record)
+    owners = {f["id"]: f.get("product_definition") for f in features}
+    definitions = []
+    # CADIR 11 always lists the root definition, where IR 10 listed none for a design kept in its root
+    # component; the component tree is only one where some definition is placed by an occurrence.
+    placed = bool(_list(model.get("occurrences")))
+    for d in _list(model.get("product_definitions")) if placed else []:
+        if not isinstance(d, dict):
+            continue
+        sketches = [
+            s.get("id")
+            for s in _list(design.get("sketches"))
+            if isinstance(s, dict) and (owners.get(s.get("owner")) or root) == d.get("id")
+        ]
+        definitions.append({**d, "sketches": sketches})
+    sketches = [
+        _sketch(s, loops.get(s.get("id"), []), shown)
+        for s in _list(design.get("sketches"))
+        if isinstance(s, dict)
+    ]
+    return {
+        "model": {
+            **{arena: list(_list(geometry.get(arena))) for arena in _ARENAS.values()},
+            "features": features,
+            "feature_input_topologies": list(topologies.values()),
+            "parameters": [_parameter(p) for p in _list(design.get("parameters")) if isinstance(p, dict)],
+            "sketches": sketches,
+            "sketch_entities": list(entities.values()),
+            "sketch_constraints": [
+                {
+                    "id": c.get("id"),
+                    "sketch": c.get("sketch"),
+                    "definition": _relation(c.get("relation"), values),
+                }
+                for c in _list(design.get("sketch_constraints"))
+                if isinstance(c, dict)
+            ],
+            "product_definitions": definitions,
+            "occurrences": _occurrences(model, root),
+            "appearances": _list(model.get("appearances")),
+            "appearance_bindings": [
+                _binding(b) for b in _list(model.get("appearance_bindings")) if isinstance(b, dict)
+            ],
+        },
+        "native": {},
+    }

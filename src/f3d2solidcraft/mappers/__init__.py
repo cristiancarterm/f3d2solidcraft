@@ -57,6 +57,9 @@ class Context:
     # mirrored is not here, so the frames of its sketches are left alone too and the component and
     # its geometry stay consistent with each other (spec section 102).
     placements: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
+    # Occurrences made and not yet moved: (occurrence, its engine handle, component name). See
+    # `apply_placements` for why they wait.
+    pending_placements: list = field(default_factory=list)
     # The bodies the feature that last built anything left with no output of the file to name them.
     # `name_outputs` already warns about these: the file declares fewer output ids than the bodies
     # built, so `body_names` has no key for them and nothing downstream can ask for them by id. The
@@ -85,6 +88,10 @@ class Context:
     # for the sketch and the counts the report sums (`sketch.DimensionTally`). Written once the
     # sketch is finished, so a sketch that was rolled back leaves nothing here.
     dimensions: dict[str, dict] = field(default_factory=dict)
+    # The engine timeline entries each rebuilt feature added, by the Fusion timeline item that placed
+    # it: a pattern of features names what it repeats by those entries' names, which the engine
+    # chooses for a feature built without one (a fillet is `Fillet1`, whatever Fusion called it).
+    timeline_of: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
 
 Mapper = Callable[[Feature, Context], list[str] | tuple[str, list[str]]]

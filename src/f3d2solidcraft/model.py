@@ -29,6 +29,9 @@ class SketchEntity:
     kind: str  # point | line | circle | arc | other cadmpeg kinds
     construction: bool
     geometry: dict  # cadmpeg geometry, millimetres, sketch coordinates u/v
+    # Fusion computes it from other geometry (a projected edge): it follows that source, not the
+    # sketch's solver, and the geometry is where it was solved when the file was saved.
+    derived: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,26 @@ class Extrude:
     # to recover the face's plane. Empty when the face is not historical or has no bounding edge
     # with geometry (spec section 150).
     to_face_points: tuple[Vec3, ...] = ()
+    # CADIR 11 names that face by a pick witnessed on its surface: the plane (point, normal) each
+    # side stops at, when it is one.
+    to_face_plane: tuple[Vec3, Vec3] | None = None
+    second_to_face_plane: tuple[Vec3, Vec3] | None = None
     distance_param: str | None = None  # Fusion parameter name driving the distance
+    # A two-sided extent's second side, the one against the direction: where it stops, how far, and
+    # the parameter that drives it. `none` for a one-sided extent.
+    second_termination: str = "none"
+    second_length_mm: float | None = None
+    second_distance_param: str | None = None
+    # Whether each side's amount is negative (first, second), its binding and its parameter's value
+    # taken together: such a side runs against its own way. Both sides so is the same extrude with
+    # the sides swapped; one alone puts both limits on one side of the sketch plane.
+    backward_sides: tuple[bool, bool] = (False, False)
+    # Where it starts: `profile_plane`, or `offset` by `start_offset_mm` the way the extrude runs,
+    # driven by `start_offset_param` (its negation when `start_offset_negated`).
+    origin_kind: str = "profile_plane"
+    start_offset_mm: float = 0.0
+    start_offset_param: str | None = None
+    start_offset_negated: bool = False
     regions: tuple[tuple[int, tuple[int, ...]], ...] = ()  # sketch_regions: (outer loop, hole loops)
     # sketch_selection: how many members the opaque selection group holds. **Not** how many
     # profiles or regions Fusion picked: measured on the corpus, `Extrude 1` of `corpus-05`
@@ -164,12 +186,57 @@ class Extrude:
     # read — so `len(trimmed_boundaries) == trimmed_regions` always holds and an empty entry says
     # "the file describes a region here that this reader could not parse".
     trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
+    # Per trimmed region, the boundaries of its holes, each as segments (CADIR 11 picks a region with
+    # its holes; IR 10 gave none). Parallel to `trimmed_boundaries`.
+    trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
     # How many regions the file declares in all, of any kind. `regions` is all-or-nothing — one
     # region of a kind it cannot read leaves it empty — so without this count a list holding one
     # loop region and one trimmed region would translate the trimmed one and drop the loop one
     # silently, and the feature would be reported `exact` short a profile. The corpus holds no such
     # list; this is the guard that keeps one from passing (spec section 112).
     region_count: int = 0
+    # The regions the file picks for the profile, each as it states it: its outer ring and its hole
+    # rings of entity uses, whole or fragment (CADIR 11 `sketch_region` picks, its spec section
+    # 6.1). Kept whatever `profile_kind` the reader could translate them to, so a mapper that builds
+    # the profile from the file's own boundaries has them all; empty where the file picks no region.
+    region_picks: tuple[RegionPick, ...] = ()
+    # A `historical_faces` profile: per face a point inside it, its outward normal and the body it is
+    # on, all in that body's component coordinates. Empty when the faces could not be drawn.
+    face_points: tuple[Vec3, ...] = ()
+    face_normals: tuple[Vec3, ...] = ()
+    face_bodies: tuple[str, ...] = ()
+    # A surface extrude (Fusion's `sheet` output): walls only, one body per group of sketch entities
+    # its picks name: the curves it picks, then each region's rings.
+    sheet: bool = False
+    curve_groups: tuple[tuple[str, ...], ...] = ()
+    # The bodies a join, cut or intersect targets, as the file resolves them: a join of several
+    # merges them all into one. Empty where the file names none (IR 10).
+    target_bodies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BoundaryUse:
+    """One entity use of a picked region's ring: the whole entity, or one fragment of it.
+
+    A fragment is the `index`-th of the `count` pieces the other non-construction curves of the sketch
+    cut the entity into, running along its parameter, and `ends` are its start and end points in sketch
+    millimetres where the file states them. `reversed` is None where the file allows either sense.
+    """
+
+    entity: str
+    reversed: bool | None = None
+    fragment_index: int | None = None
+    fragment_count: int | None = None
+    ends: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+
+@dataclass(frozen=True)
+class RegionPick:
+    """One region of a sketch an extrude picks: an outer ring and its holes, as the file lists them."""
+
+    sketch: str
+    outer: tuple[BoundaryUse, ...]
+    holes: tuple[tuple[BoundaryUse, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -193,6 +260,15 @@ class FaceMotion:
     faces_kind: str  # native | historical: how the file names the faces it moved
     state_faces: int  # faces the input state lists (the bodies' own, not the ones that moved)
     state_bodies: int
+    # The faces moved, where the file resolves them all (CADIR 11 does; IR 10 gave an opaque group).
+    faces: tuple[str, ...] = ()
+    # The parameter the distance follows, and per face the surface it lies on in the input state
+    # (`kind` and the fields that identify it) and its body, in that body's component coordinates.
+    distance_param: str | None = None
+    face_surfaces: tuple[dict, ...] = ()
+    face_bodies: tuple[str, ...] = ()
+    # A Delete Face (`kind` "delete"): whether the gap is closed, or left open as a surface body.
+    heal: bool = True
 
 
 @dataclass(frozen=True)
@@ -250,6 +326,26 @@ class Pattern:
     pattern_kind: str  # resolved | unresolved: whether the file states the pattern's own geometry
     seed_kind: str  # bodies | features | faces — what the seeds are
     seed_bodies: tuple[str, ...]  # the body ids the file resolves for the seed, if any
+    # A mirror's plane as CADIR 11 resolves it, in the feature's component coordinates, and whether
+    # the mirrored bodies join their seeds.
+    mirror_origin: Vec3 | None = None
+    mirror_normal: Vec3 | None = None
+    join: bool = False
+    # A face seed (`seed_kind` faces): the faces, each one's surface in the input state and its body,
+    # read as an offset's are (`FaceMotion`).
+    seed_faces: tuple[str, ...] = ()
+    seed_face_surfaces: tuple[dict, ...] = ()
+    seed_face_bodies: tuple[str, ...] = ()
+    # A circular layout as CADIR 11 resolves it: the axis, how many instances over what angle, and
+    # the parameters those two name.
+    axis_origin: Vec3 | None = None
+    axis_direction: Vec3 | None = None
+    count: float | None = None
+    count_param: str | None = None
+    angle_rad: float | None = None
+    angle_param: str | None = None
+    # The timeline items of the features a `features` seed repeats.
+    seed_features: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -264,6 +360,8 @@ class LoftSection:
 
     kind: str
     value: str
+    # The regions the section picks in that sketch, as `Extrude.region_picks` keeps them.
+    region_picks: tuple[RegionPick, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -334,6 +432,12 @@ class Combine:
     target_count: int
     tool_count: int
     state_bodies: int | None = None
+    # The tool bodies where the file resolves them all (CADIR 11 does; IR 10 gave an opaque set).
+    tool_bodies: tuple[str, ...] = ()
+    # Whether the tools stay after the combine (CADIR 11 `tools_after: kept`) or are consumed.
+    keep_tools: bool = False
+    # Tools the file lists and does not resolve to a body (a CADIR 11 pick left native).
+    tools_unresolved: int = 0
 
 
 @dataclass(frozen=True)
@@ -366,6 +470,12 @@ class Revolve:
     axis_direction: Vec3 | None
     # Fusion revolves surfaces too. `False` means a surface revolve, which `solid.revolve` is not.
     solid: bool = True
+    # A `sketch_regions` profile, read as an extrude's is (see `Extrude` for each field).
+    regions: tuple[tuple[int, tuple[int, ...]], ...] = ()
+    trimmed_regions: int = 0
+    trimmed_boundaries: tuple[tuple[TrimmedSegment, ...], ...] = ()
+    trimmed_holes: tuple[tuple[tuple[TrimmedSegment, ...], ...], ...] = ()
+    region_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -411,6 +521,12 @@ class EdgeOp:
     # `solid.fillet` takes exactly a point on each edge, so where this is filled there is nothing to
     # search for (spec section 107). Empty when the file resolves no edge, or only some of them.
     edge_points: tuple[Vec3, ...] = ()
+    # A two-distance chamfer (CADIR 11 `distances`): the second distance, whether the faces swap,
+    # and the parameter driving each distance where the file names one.
+    distance2: float | None = None
+    flip: bool = False
+    value_param: str | None = None
+    distance2_param: str | None = None
 
 
 @dataclass(frozen=True)
@@ -433,6 +549,18 @@ class Shell:
     thickness_mm: float
     outward: bool
     bounding_points: tuple[tuple[float, float, float], ...] = ()
+    # The file names an empty set of removed faces: Fusion hollows the body into a closed wall.
+    closed: bool = False
+    # A point inside each removed face (CADIR 11), when every one of them is planar.
+    face_points: tuple[tuple[float, float, float], ...] = ()
+
+
+@dataclass(frozen=True)
+class Mesh:
+    """A triangle mesh in the root's coordinates, millimetres: what a Fusion mesh base feature holds."""
+
+    vertices: tuple[Vec3, ...]
+    triangles: tuple[tuple[int, int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -447,6 +575,9 @@ class Feature:
     suppressed: bool
     outputs: tuple[str, ...]
     sketch: str | None = None
+    # The file gives the state after this feature, so `outputs` is a reading and empty means it
+    # changed no body; without that state an empty `outputs` says nothing.
+    outputs_known: bool = False
     # True when `sketch` was not read from the file but worked out by `cadir`, because cadmpeg left
     # this feature untyped and so named no sketch for it. The mapper reports `inferred` for it.
     sketch_derived: bool = False
@@ -469,6 +600,7 @@ class Feature:
     # solid stands, which is why `map_primitive` measures that off the original (spec section 85).
     shell: Shell | None = None
     primitive: dict | None = None
+    meshes: tuple[Mesh, ...] = ()  # a mesh base feature: the meshes it holds
     parameters: tuple[str, ...] = ()
     # The object id of the timeline item that places this feature, read off the end of its cadmpeg
     # id (`…:Extrude3:1234`). It is what pairs the feature with the record ezf3d reads its parameters

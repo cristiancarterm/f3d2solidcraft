@@ -1,11 +1,13 @@
-"""Revolve: a whole sketch turned a full circle about a world axis."""
+"""Revolve: a whole sketch or the regions it declares, turned about an axis of its sketch."""
 
 from __future__ import annotations
 
 import math
 
-from f3d2solidcraft.geometry import _cross
+from f3d2solidcraft.geometry import UnsupportedGeometry, _cross, boundary_polygon, profile_polygon
 from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.components import holder_of, world_transform
+from f3d2solidcraft.mappers.extrude import declared_regions, engine_profiles
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
 from f3d2solidcraft.mappers.params import follows
 from f3d2solidcraft.model import Feature, Frame, Vec3
@@ -51,6 +53,65 @@ def sketch_axis(frame: Frame, origin: Vec3, direction: Vec3) -> tuple[str, float
     return None
 
 
+def _free_axis(ctx: Context, rev, frame: Frame) -> tuple[dict, float]:
+    """An axis that is no axis of its sketch, as `{origin, dir}`, and the sign the turn takes.
+
+    The file states it in the coordinates of the component holding the sketch, as it does the
+    sketch, so it is carried into the world with that component's placement (see `sketch_axis` for
+    what naming it in the world got wrong). The sign: Fusion turns the profile the right-hand way
+    about its axis, and SolidCraft 0.75.0 turns it towards the sketch normal's side whatever way an
+    `{origin, dir}` axis points (measured, kept as a tripwire). So the turn keeps its sign where a
+    point of the profile moves along the normal under the right-hand turn, and flips it otherwise.
+    """
+    point = _profile_point(ctx, rev, frame)
+    arm = [p - o for p, o in zip(point, rev.axis_origin)]
+    motion = _cross(rev.axis_direction, arm)
+    along = sum(m * n for m, n in zip(motion, frame.normal))
+    if abs(along) <= AXIS_DIRECTION_DUST:
+        raise Unsupported(
+            "the profile of this revolve lies on its axis, so which way it turns is not decided"
+        )
+    placement = world_transform(ctx, holder_of(ctx, rev.sketch) or "")
+    tip = [o + d for o, d in zip(rev.axis_origin, rev.axis_direction)]
+    origin, tip = (_placed(placement, p) for p in (rev.axis_origin, tip))
+    direction = [t - o for t, o in zip(tip, origin)]
+    return {"origin": list(origin), "dir": direction}, math.copysign(1.0, along)
+
+
+def _placed(placement, point) -> tuple[float, ...]:
+    if placement is None:
+        return tuple(float(c) for c in point)
+    return tuple(sum(placement[i][k] * point[k] for k in range(3)) + placement[i][3] for i in range(3))
+
+
+def _profile_point(ctx: Context, rev, frame: Frame) -> Vec3:
+    """A point of the profile, in the sketch's component coordinates: the vertex of its first loop
+    farthest from the axis, so that it is not a point on the axis itself."""
+    sketch = ctx.design.sketches[rev.sketch]
+    try:
+        if rev.regions:
+            polygon = profile_polygon(sketch, rev.regions[0][0])
+        elif rev.trimmed_boundaries and rev.trimmed_boundaries[0]:
+            polygon = boundary_polygon(sketch, rev.trimmed_boundaries[0])
+        elif sketch.profiles:
+            polygon = profile_polygon(sketch, 0)
+        else:
+            raise Unsupported("the sketch of this revolve has no loop to tell which way it turns")
+    except UnsupportedGeometry as exc:
+        raise Unsupported(str(exc)) from None
+    v_axis = _cross(frame.normal, frame.u_axis)
+    points = [
+        tuple(o + u * a + v * b for o, a, b in zip(frame.origin, frame.u_axis, v_axis)) for u, v in polygon
+    ]
+    norm = math.sqrt(sum(d * d for d in rev.axis_direction))
+
+    def distance(p) -> float:
+        arm = [a - o for a, o in zip(p, rev.axis_origin)]
+        return math.sqrt(sum(c * c for c in _cross(rev.axis_direction, arm))) / norm
+
+    return max(points, key=distance)
+
+
 @register("Revolve")
 @definition("revolve")
 def map_revolve(feature: Feature, ctx: Context) -> list[str]:
@@ -81,7 +142,7 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
         )
     if not rev.solid:
         raise Unsupported("this revolve makes a surface, not a solid")
-    if rev.profile_kind != "sketch":
+    if rev.profile_kind not in ("sketch", "sketch_regions"):
         raise Unsupported(f"revolve profile kind {rev.profile_kind}")
     if rev.sketch is None:
         raise Unsupported("the file names no sketch for this revolve's profile")
@@ -98,15 +159,10 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     if frame is None:
         raise Unsupported("the file resolves no plane for this revolve's sketch, so its axes are unknown")
     named = sketch_axis(frame, rev.axis_origin, rev.axis_direction)
-    if named is None:
-        origin = ", ".join(f"{c:.6g}" for c in rev.axis_origin)
-        axis_direction = ", ".join(f"{c:.6g}" for c in rev.axis_direction)
-        raise Unsupported(
-            f"this revolve turns about the axis through ({origin}) along ({axis_direction}), which "
-            "is neither axis of its sketch through the sketch's own origin, and those are the only "
-            "axes a name reaches that a component's placement cannot move the profile out of"
-        )
-    axis, sign = named
+    if named is not None:
+        axis, sign = named
+    else:
+        axis, sign = _free_axis(ctx, rev, frame)
     if rev.sketch in ctx.partial_sketches:
         # Same reason as an extrude's (spec section 87): the sketch is in the design but short an
         # entity this converter cannot draw, so turning it would turn a profile Fusion did not have.
@@ -115,12 +171,19 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     targets = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
     if operation != "new" and not targets:
         raise no_target(ctx, operation)
+    warnings: list[str] = []
+    # The whole sketch, which is what the `sketch` profile kind says and what the engine takes as
+    # `profiles: "all"`: no index to resolve and nothing to infer. Declared regions are translated by
+    # curve id, as an extrude's are, and refused when they cannot be. `exact` either way.
+    profiles: object = "all"
+    if rev.profile_kind == "sketch_regions":
+        sketch = ctx.design.sketches[rev.sketch]
+        profiles, warnings = declared_regions(
+            ctx, "revolve", rev, sketch, engine_profiles(ctx, sketch_name), warnings
+        )
     params = {
         "sketch": sketch_name,
-        # The whole sketch, which is what the `sketch` profile kind says and what the engine takes
-        # as `profiles: "all"`. There is no index to resolve and so nothing to infer: the question
-        # every other profile kind spends measurements on does not arise here. `exact`.
-        "profiles": "all",
+        "profiles": profiles,
         "axis": axis,
         "angle": follows(ctx, feature, "AlongAngle", math.degrees(rev.angle_rad) * sign, "deg")
         or f"{math.degrees(rev.angle_rad) * sign:.10g} deg",
@@ -130,7 +193,6 @@ def map_revolve(feature: Feature, ctx: Context) -> list[str]:
     }
     if operation != "new":
         params["targets"] = targets
-    warnings: list[str] = []
     out = ctx.engine.execute("solid.revolve", params)
     name_outputs(feature, ctx, out, warnings)
     return warnings

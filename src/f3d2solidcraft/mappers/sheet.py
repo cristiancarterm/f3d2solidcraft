@@ -9,11 +9,11 @@ kind, a Mirror, an R-Pattern or a Move that this converter cannot rebuild, so th
 import before they are reached. A mapper for them would refuse all 19 today. (Under 0.6.8 this file
 read 3 and 14 — spec section 136.)
 
-The thickness does not go to the feature. `sheet.flange` refuses it in those words — "the sheet
-metal rule sets it" — so a rule is made for each thickness the file states and passed by name. The
-rule also carries a bend radius and a K-factor that the file says nothing about here, and for a
-base flange nothing depends on them: the body is a flat plate, measured at exactly length x width
-x thickness. They would matter to a flange bending off it, which is the family above.
+The thickness does not go to the feature. `sheet.flange` refuses it ("the sheet metal rule sets
+it" up to 0.45, an unknown key from 0.75), so a rule is made for each thickness the file states and
+passed by name. The rule also carries a bend radius and a K-factor that the file says nothing
+about here, and for a base flange nothing depends on them: the body is a flat plate, measured at
+exactly length x width x thickness. They would matter to a flange bending off it, which is the family above.
 """
 
 from __future__ import annotations

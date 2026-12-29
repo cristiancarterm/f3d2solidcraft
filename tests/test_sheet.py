@@ -41,7 +41,7 @@ def test_the_engine_builds_a_base_flange_of_the_rule_thickness(tools):
     from f3d2solidcraft.engine import Engine
 
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("sheet.manage_rules", {"name": "f3d 2.5 mm", "thickness": "2.5 mm"})
         eng.execute("sketch.create", {"plane": "XY", "name": "base"})
         eng.execute("sketch.rectangle.two_point", {"p0": [0, 0], "p1": [60, 40]})
@@ -63,17 +63,18 @@ def test_the_engine_refuses_a_thickness_passed_to_the_flange(tools):
     """Why the mapper makes a rule at all, kept as a tripwire.
 
     The thickness is the one number the file does state for a base flange, and it cannot be handed
-    to the feature: the engine refuses it and says the rule sets it. If that ever changes, the rule
-    this mapper creates becomes needless ceremony and this test is how we find out.
+    to the feature: the engine refuses it (up to 0.45 saying the rule sets it, from 0.75 as an
+    unknown key of `sheet.flange`). If that ever changes, the rule this mapper creates becomes
+    needless ceremony and this test is how we find out.
     """
     from f3d2solidcraft.engine import Engine
 
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("sketch.create", {"plane": "XY", "name": "base"})
         eng.execute("sketch.rectangle.two_point", {"p0": [0, 0], "p1": [60, 40]})
         eng.execute("sketch.finish", {})
-        with pytest.raises(CommandRefused, match="the sheet metal rule sets it"):
+        with pytest.raises(CommandRefused, match="thickness"):
             eng.execute(
                 "sheet.flange",
                 {"type": "base", "sketch": "base", "profiles": "all", "thickness": "2.5 mm"},
@@ -90,7 +91,7 @@ def test_the_engine_flips_the_material_to_the_other_side(tools):
     from f3d2solidcraft.engine import Engine
 
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("sheet.manage_rules", {"name": "f3d 2.5 mm", "thickness": "2.5 mm"})
         eng.execute("sketch.create", {"plane": "XY", "name": "base"})
         eng.execute("sketch.rectangle.two_point", {"p0": [0, 0], "p1": [60, 40]})

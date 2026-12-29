@@ -20,7 +20,7 @@ CORPUS = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios"
 def _shown_and_hidden(tools, design: Path) -> tuple[set[str], set[str]]:
     """What the saved design shows and hides, read back from the engine."""
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         bodies = eng.call("inspect_design", {"measure": False, "sketches": False})["bodies"]
         measured = eng.measure()
     shown = {str(b["name"]) for b in bodies if b.get("visible")}
@@ -33,7 +33,7 @@ def _shown_and_hidden(tools, design: Path) -> tuple[set[str], set[str]]:
 def _sketches(tools, design: Path) -> tuple[int, int]:
     """How many sketches the saved design has, and how many of them it shows."""
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         sketches = eng.call("inspect_design", {"measure": False})["sketches"]
     return len(sketches), sum(1 for s in sketches if s.get("visible"))
 
@@ -61,7 +61,8 @@ def test_a_design_opens_showing_what_fusion_shows(tools, tmp_path):
     assert hidden == set()
     # and all twelve sketches, every one of which Fusion hides: a design that opens with its
     # sketches drawn over the geometry is the same defect by another name
-    assert _sketches(tools, out) == (12, 0)
+    # (13 since lot 3: the engine's own hidden sketch of the one extrude from a face)
+    assert _sketches(tools, out) == (13, 0)
     assert json.loads(report.read_text())["verification"]["ok"] is True
 
 
@@ -87,10 +88,13 @@ def test_bodies_that_cannot_be_told_apart_stay_visible_and_say_so(sample_f3d, to
     # allocation counter, not a fact about the design — `Body2` and `Body3` now that the trimmed
     # region is translated, `Body1` and `Body2` before it was (spec section 112) — so what is
     # pinned is which pile each body is in.
-    assert len(hidden) == 2 and all(n.startswith("Body") for n in hidden), hidden
-    assert shown == {"cadmpeg_model (3)"}, shown
+    # CADIR 11 (cadmpeg 0.7): the finished sample is one imported solid and two hidden wires, which
+    # the STEP does not carry; the two hidden solids IR 10 rebuilt here were consumed by a join.
+    assert hidden == set(), hidden
+    assert shown == {"Body1"}, shown  # the replay's own since lot 3
     # its sketches are told apart with no pairing at all — the replay built them — so the six of
     # eight this file hides are hidden even where its bodies cannot be
-    assert _sketches(tools, out) == (8, 2)
+    # (12 hidden since lot 3: the engine's own sketch of each of the four extrudes from a face)
+    assert _sketches(tools, out) == (12, 2)
     warnings = json.loads(report.read_text())["warnings"]
-    assert "2 of the 4 body(ies) Fusion hides could not be told apart in the design" in " ".join(warnings)
+    assert "2 of the 2 body(ies) Fusion hides could not be told apart in the design" in " ".join(warnings)

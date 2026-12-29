@@ -17,14 +17,15 @@ from f3d2solidcraft.verify import (
 
 
 def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f3d, tmp_path):
-    step, check_warnings = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
-    assert check_warnings == []
+    # cadmpeg 0.7 writes despite its check unless told `--reject-errors`: a path, no warnings
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    assert step.is_file()
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         warnings = apply_fallback(ctx, result, step)
         converted = eng.measure()["bodies"]
-        eng.call("open", {"path": str(step)})
+        eng.open(step)
         original = eng.measure()["bodies"]
     # Four of this sample's bodies are hidden in Fusion and all four are condemned, not just the two
     # a feature of their own fails on: `Extrude 6` records no output body, so which of the bodies
@@ -35,27 +36,27 @@ def test_fallback_brings_back_every_missing_visible_body(design, tools, sample_f
     # now — 0.6.8 types its first extrude as a trimmed region, which the mapper translates from the
     # entity segments it names — so only the two that are still condemned come back from the import
     # (spec sections 95 and 112).
-    assert sum(1 for b in design.bodies if not b.visible and b.id in result.fallback_bodies) == 2
+    # CADIR 11: the two hidden bodies of the finished sample are the wires a fallback built, both
+    # condemned; the two hidden solids IR 10 listed were consumed by a later join.
+    # Lot 3: nothing is condemned any more. The two hidden bodies are the sheets of `Extrude5`,
+    # whose last faces Delete Face takes (Fusion keeps them as empty bodies; they are removed here).
+    assert sum(1 for b in design.bodies if not b.visible and b.id in result.fallback_bodies) == 0
     assert warnings == []
     # One of this sample's three bodies ends up imported and two are the replay's own: the imported
     # one is still the body every unmapped feature behind it touches, and the other two are built by
     # extrudes 0.6.8 lets us rebuild (spec section 95).
-    assert sorted(result.imported_bodies) == ["cadmpeg_model (3)"]
-    names = sorted(b["name"] for b in converted)
-    # Two of the three are the replay's own. **Which number the engine gave them is not pinned**:
-    # it is an allocation counter, and translating the trimmed region moved it from `Body1`/`Body2`
-    # to `Body2`/`Body3` without changing one fact about the design (spec section 112).
-    natives = [n for n in names if n not in result.imported_bodies]
-    assert len(natives) == 2 and all(n.startswith("Body") for n in natives), names
+    # cadmpeg 0.7 exports the one finished solid; since lot 3 it is the replay's own, nothing imported.
+    assert sorted(result.imported_bodies) == []
+    assert sorted(b["name"] for b in converted) == ["Body1"]
     assert len(converted) == len(original)
     for o in original:
         assert sum(same_body(o, c) for c in converted) == 1, o["name"]
 
 
 def test_converted_sample_matches_the_original(design, tools, sample_f3d, tmp_path):
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         apply_fallback(ctx, result, step)
         rebuild = check_rebuild(ctx, result)
@@ -64,13 +65,13 @@ def test_converted_sample_matches_the_original(design, tools, sample_f3d, tmp_pa
         original = original_bodies(eng, step)
     verification = compare(original, converted)
     verification.rebuild_parameter = parameter
-    # Two native bodies survive on this sample under cadmpeg 0.6.8, so the rebuild check has
-    # something honest to nudge and it runs: `fusion_d11` is moved and restored without error. On
-    # 0.6.7 every body here was imported and there was nothing to try (spec section 95).
+    # The one finished body is imported under cadmpeg 0.7, as every body was under 0.6.7, so there
+    # is nothing native to nudge (0.6.8 left two, and `fusion_d11` was moved and restored).
+    # Lot 3: it is the replay's own, and `fusion_d5` is moved and restored without error.
     assert rebuild is None
-    assert verification.rebuild_parameter == "fusion_d11"
-    assert len(result.imported_bodies) == 1
-    assert len(verification.matched) == 3
+    assert verification.rebuild_parameter == "fusion_d5"
+    assert len(result.imported_bodies) == 0
+    assert len(verification.matched) == 1
     assert verification.missing == []
     assert verification.extra == []
     assert all(m.faces_equal for m in verification.matched)
@@ -99,7 +100,7 @@ def test_rebuild_check_moves_a_native_body_and_restores_the_parameter(design, to
     by_ordinal = {f.ordinal: f for f in design.features}
     two = dataclasses.replace(design, features=[by_ordinal[4], by_ordinal[5]])
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(two, eng)
         assert [r.status for r in result.features] == ["exact", "exact"]
         before = _parameter_value(eng, "fusion_d11")
@@ -145,7 +146,7 @@ def test_same_body_tells_two_shapes_apart_by_where_their_mass_sits(tools):
     Built with the real engine, since the point is what the kernel actually reports.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10, "body_name": "A"})
         eng.execute(
             "solid.box",
@@ -249,3 +250,18 @@ def test_a_verification_that_could_not_be_made_is_not_a_verification_that_passed
     # And an empty verification with nothing wrong is still a pass, so `ok` did not simply become
     # false for every empty one.
     assert Verification().ok
+
+
+def test_a_mesh_body_is_left_out_of_the_comparison_and_named():
+    """A STEP export holds no mesh, so a mesh body the conversion inserts has nothing to match: it
+    is named apart, not counted `extra` (read on a private design with a mesh base feature)."""
+    solid = {
+        "name": "Body1",
+        "volume_mm3": 1000.0,
+        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]},
+        "faces": 6,
+    }
+    mesh = {**solid, "name": "Mesh1", "faces": 12, "measured_by": "mesh", "volume_mm3": 500.0}
+    verification = compare([solid], [solid, mesh])
+    assert verification.extra == [] and verification.meshes == ["Mesh1"]
+    assert verification.ok

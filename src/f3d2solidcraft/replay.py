@@ -13,6 +13,7 @@ from f3d2solidcraft.mappers.components import (
     activate,
     activate_holder,
     activate_owner,
+    apply_placements,
     create_components,
 )
 from f3d2solidcraft.mappers.params import add_parameters
@@ -188,8 +189,18 @@ CONSTRUCTION = frozenset({"WorkPlane", "PlanoDeObra", "WorkAxis"})
 
 
 def _suspect(f: Feature, ctx: Context) -> tuple[str, ...]:
-    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid."""
-    return () if f.tag in CONSTRUCTION else _standing(ctx)
+    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid.
+
+    Nor when it moves components (`ASSEMBLY_MOTION`): a joint or a captured position changes no body,
+    and the replay places the components from the placements the file resolves. Read on a public
+    design whose opaque joints condemned six later features that build on bodies they never touched.
+    """
+    return () if f.tag in CONSTRUCTION or f.tag in ASSEMBLY_MOTION else _standing(ctx)
+
+
+# The Fusion labels of the features that move components: a joint (`Assemble`, as cadmpeg tags it)
+# and a captured position. Components stay where they were modelled until the first of them.
+ASSEMBLY_MOTION = ("Assemble", "Position", "Joint", "AsBuiltJoint")
 
 
 def replay(
@@ -204,6 +215,9 @@ def replay(
     fallback: set[str] = set()
     reports: list[FeatureReport] = []
     ordered = sorted(design.features, key=lambda f: f.ordinal)
+    # The item of the last feature rebuilt and the timeline before it: what it added is read off the
+    # next feature's timeline, which is read anyway, rather than at the cost of a call of its own.
+    built: tuple[int, set[int]] | None = None
     for index, f in enumerate(ordered, start=1):
         # Told before the feature runs, so a reader sees which one a long step is stuck on.
         if progress is not None:
@@ -219,6 +233,8 @@ def replay(
             fallback.update(f.outputs)
             report("fallback", "builds on a body that is already a fallback import")
             continue
+        if f.tag in ASSEMBLY_MOTION:
+            component_warnings += apply_placements(ctx)
         component_warnings += activate_owner(f, ctx)
         mapper, routed = _mapper_for(f)
         if mapper is None:
@@ -228,6 +244,9 @@ def replay(
             continue
         start = engine.undo_depth()
         timeline = engine.timeline_ids()  # the undo stack caps at 200; this is what says what is there
+        if built is not None:
+            ctx.timeline_of[built[0]] = tuple(i for i in timeline if i not in built[1])
+            built = None
         saved = [dict(m) for m in _maps(ctx)]
         # The bodies this failure condemns: the feature's own outputs, or the ones a mapper names
         # when the feature records none of its own (see `Unsupported.bodies`). Without them a
@@ -251,6 +270,7 @@ def replay(
             detail = f"internal mapper error: {type(exc).__name__}: {exc}"
         else:
             report(status, warnings=routed + warnings)
+            built = (f.item, set(timeline)) if f.item is not None else None
             continue
         roll_back(engine, start, timeline)
         for live, copy in zip(_maps(ctx), saved):
@@ -259,6 +279,9 @@ def replay(
         condemned = condemned or _suspect(f, ctx)
         fallback.update(condemned)
         report("fallback" if condemned else "failed", detail, routed)
+    if built is not None:
+        ctx.timeline_of[built[0]] = tuple(i for i in engine.timeline_ids() if i not in built[1])
+    component_warnings += apply_placements(ctx)
     sketches = _unnamed_sketches(ctx)
     # A visible body no feature produced natively (e.g. a file with bodies but no timeline) only
     # exists as B-rep: it comes back through the fallback import like any other.

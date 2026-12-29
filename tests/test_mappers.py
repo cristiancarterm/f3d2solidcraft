@@ -4,7 +4,7 @@ import re
 import pytest
 
 from f3d2solidcraft.engine import Engine
-from f3d2solidcraft.mappers import JOIN_TOUCHING, MAPPERS, Context
+from f3d2solidcraft.mappers import JOIN_TOUCHING, MAPPERS, Context, Unsupported
 from f3d2solidcraft.mappers.params import (
     _rewrite,
     add_parameters,
@@ -23,7 +23,7 @@ def test_a_join_keeps_pieces_that_only_touch_in_one_body(tools):
     makes the user open what Fusion had instead of a design split in two (spec section 133).
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0]})
         first = eng.body_names()[0]
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 5, "corner": [10, 10, 10]})
@@ -49,14 +49,14 @@ def test_expressions_are_rewritten_to_the_prefixed_names():
 @pytest.fixture
 def ctx(design, tools):
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         yield Context(eng, design, {}, {}, {}, {}, {})
 
 
 def test_parameters_are_created(ctx):
     warnings = add_parameters(ctx)
     assert warnings == []
-    listed = ctx.engine.call("execute", {"command": "parameters.list", "params": {"filter": "user"}})
+    listed = ctx.engine.query("parameters.list", {"filter": "user"})
     names = {p["name"] for p in listed["parameters"]}
     assert {"fusion_d1", "fusion_d19", "fusion_d32"} <= names
     # what SolidCraft got, keyed by the Fusion name; the rebuild check nudges and restores exactly this
@@ -102,7 +102,7 @@ def test_an_extrude_matches_the_original_and_follows_its_parameter(ctx):
     by_ordinal = _by_ordinal(ctx)
     MAPPERS["Sketch"](by_ordinal[4], ctx)
     extrude = by_ordinal[5]
-    assert extrude.name == "Extrude 3"
+    assert extrude.name == "Extrude3"  # the stored name; IR 10 gave the display name `Extrude 3`
     assert extrude.extrude.distance_param == "d11"
     MAPPERS["Extrude"](extrude, ctx)
     body = ctx.engine.measure()["bodies"][0]
@@ -117,20 +117,23 @@ def test_an_extrude_matches_the_original_and_follows_its_parameter(ctx):
 
 
 def test_reversed_extrude_with_negative_parameter(ctx):
+    """`Extrude5` is reversed and driven by a negative parameter, and it makes a **surface**.
+
+    IR 10 read it as a region extrude and the mapper built a solid between z = -15 and 0. CADIR 11
+    says what it is: a sheet body from picked curves beside the region, which the reader keeps
+    `native`. So it is refused rather than built as a solid Fusion does not have.
+
+    Since lot 3 it is read as the surface extrude it is (`test_surface_extrude`), so with no sketch
+    rebuilt in this context the refusal is the sketch.
+    """
     add_parameters(ctx)
-    extrude5 = next(f for f in ctx.design.features if f.name == "Extrude 5")
+    extrude5 = next(f for f in ctx.design.features if f.name == "Extrude5")
     assert extrude5.extrude.reversed is True
     assert extrude5.extrude.distance_param == "d19"
-    sketch_feature = next(
-        f for f in ctx.design.features if f.tag == "Sketch" and f.sketch == extrude5.extrude.sketch
-    )
-    MAPPERS["Sketch"](sketch_feature, ctx)
-    MAPPERS["Extrude"](extrude5, ctx)
-    name = ctx.body_names[extrude5.outputs[0]]
-    body = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
-    assert body["volume_mm3"] > 0
-    assert body["bbox"]["min"][2] == pytest.approx(-15.0, abs=0.01)
-    assert body["bbox"]["max"][2] == pytest.approx(0.0, abs=0.01)
+    assert extrude5.extrude.length_mm == pytest.approx(15.0)
+    assert extrude5.extrude.sheet is True
+    with pytest.raises(Unsupported, match="its sketch was not rebuilt"):
+        MAPPERS["Extrude"](extrude5, ctx)
 
 
 def test_extrude_without_its_parameter_warns_it_is_not_parametric(ctx):
@@ -176,7 +179,7 @@ def test_a_datum_plane_under_a_spanish_label_is_routed_by_its_definition(tools, 
     assert [f.ordinal for f in planes] == [2, 9]
     assert all(f.frame is not None for f in planes)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
     reports = {r.ordinal: r for r in result.features}
     for plane in planes:
@@ -187,7 +190,7 @@ def test_a_datum_plane_under_a_spanish_label_is_routed_by_its_definition(tools, 
 
 
 def test_a_canvas_is_recorded_as_making_no_geometry(tools, corpus_design, tmp_path):
-    """`soporte controles` `Lienzo 1`: a reference image on a plane, with no body of its own.
+    """`soporte controles` `IMG_0407` (IR 10 called it `Lienzo 1`): a reference image on a plane, with no body of its own.
 
     It was reported `failed`, which reads as something that should have worked. Nothing is wrong
     with it: a canvas makes no geometry, and it condemns no body either (it has no outputs). It is
@@ -196,10 +199,10 @@ def test_a_canvas_is_recorded_as_making_no_geometry(tools, corpus_design, tmp_pa
 
     design = corpus_design("soporte controles.f3d")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
     canvas = {r.ordinal: r for r in result.features}[0]
-    assert (canvas.name, canvas.tag) == ("Lienzo 1", "Lienzo")
+    assert (canvas.name, canvas.tag) == ("IMG_0407", "Lienzo")  # the name the canvas is stored under
     assert canvas.status == "skipped", (canvas.status, canvas.detail)
     assert "makes no geometry" in canvas.detail, canvas.detail
 
@@ -217,12 +220,12 @@ def test_a_nurbs_sketch_is_rebuilt_as_a_control_point_spline(tools, corpus_desig
     """
 
     for filename, ordinal, name in (
-        ("mango para lima.f3d", 1, "Sketch 1"),
-        ("soporte controles.f3d", 1, "Boceto 3"),
+        ("mango para lima.f3d", 1, "Sketch1"),  # stored names; IR 10 gave `Sketch 1`, `Boceto 3`
+        ("soporte controles.f3d", 1, "Boceto3"),
     ):
         design = corpus_design(filename)
         with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(design, eng)
             sketches = eng.call("inspect_design", {"measure": False})["sketches"]
         sketch = {r.ordinal: r for r in result.features}[ordinal]
@@ -288,7 +291,7 @@ def test_every_parameter_of_a_parametric_design_is_created(tools, corpus_design)
     """
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         ctx = Context(eng, design, {}, {}, {}, {}, {})
         warnings = add_parameters(ctx)
         listed = eng.execute("parameters.list", {"filter": "user"})["parameters"]
@@ -302,3 +305,11 @@ def test_every_parameter_of_a_parametric_design_is_created(tools, corpus_design)
     # the formula the designer wrote, not a number standing in for it
     formula = next(p for p in listed if p["name"] == "X_ComputedEdgeChamfer")
     assert formula["expression"].startswith("max(min(min(CaseExteriorHeight")
+
+
+def test_a_french_canvas_is_a_canvas_too():
+    """Fusion in French labels a canvas `Canevas`; cadmpeg leaves it `native` as it does `Lienzo`."""
+    from f3d2solidcraft.mappers import MAPPERS
+    from f3d2solidcraft.mappers.records import map_canvas
+
+    assert MAPPERS["Canevas"] is map_canvas

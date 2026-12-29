@@ -1,4 +1,7 @@
-"""Combine: read in full, rebuilt never — and the arithmetic that looked like it would work.
+"""Combine: built from the bodies CADIR 11 resolves, and what IR 10 could not say about it.
+
+CADIR 11 resolves the target and each tool to a body of the design (`_resolved` below). The rest is
+the IR 10 history: read in full, rebuilt never, and the arithmetic that looked like it would work.
 
 The file resolves a Combine's target and leaves its tools opaque: a `native_set` of design-records
 that nothing else in the model resolves, so which bodies the tools are cannot be read. What **can**
@@ -34,8 +37,43 @@ says is on the record, and each refusal names the thing that is actually missing
 
 from __future__ import annotations
 
-from f3d2solidcraft.mappers import Context, Unsupported, definition, register
+from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.outputs import name_outputs
 from f3d2solidcraft.model import Feature
+
+
+def _resolved(feature: Feature, ctx: Context) -> list[str]:
+    """Combine the bodies the file names, with its operation, keeping the tools where it says so.
+
+    CADIR 11 resolves the target and every tool to bodies of the design, which is everything
+    section 109 found missing: nothing is counted or guessed, so it is `exact`.
+    """
+    combine = feature.combine
+    wanted = [*combine.target_bodies, *combine.tool_bodies]
+    built = [ctx.body_names.get(b) for b in wanted]
+    if not all(built):
+        missing = sum(1 for name in built if not name)
+        raise Unsupported(f"{missing} of its {len(wanted)} bodies were not rebuilt natively")
+    operation = combine.op if combine.op in ("join", "cut", "intersect") else None
+    if operation is None:
+        raise Unsupported(f"combine operation {combine.op}")
+    params = {
+        "target": built[0],
+        "tools": built[len(combine.target_bodies) :],
+        "operation": operation,
+        "keep_tools": combine.keep_tools,
+        "name": feature.name,
+    }
+    if len(combine.target_bodies) != 1:
+        raise Unsupported(
+            f"this combine names {len(combine.target_bodies)} target bodies, and solid.combine takes one"
+        )
+    if operation == "join":
+        params["touching"] = JOIN_TOUCHING
+    warnings: list[str] = []
+    out = ctx.engine.execute("solid.combine", params)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
 
 
 @register("Combine")
@@ -48,6 +86,13 @@ def map_combine(feature: Feature, ctx: Context) -> list[str]:
             f"cadmpeg decoded this combine as {feature.definition_kind!r}, so the file hands over "
             "no operands to rebuild it from"
         )
+    if combine.tools_unresolved:
+        raise Unsupported(
+            f"{combine.tools_unresolved} of its {combine.tool_count} tools the file does not resolve to a "
+            "body: cadmpeg leaves that pick native, with no `resolved`"
+        )
+    if combine.target_bodies and combine.tool_bodies:
+        return _resolved(feature, ctx)
     if combine.target_kind != "resolved_set":
         raise Unsupported(
             f"this combine names its target as {combine.target_kind!r}, which is an id of the "

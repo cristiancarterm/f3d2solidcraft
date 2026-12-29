@@ -50,7 +50,8 @@ def test_the_reader_reads_the_one_loft_of_the_corpus_whole(corpus_design):
         ("sketch", APEX.lstrip("@")),
         ("sketch", SECTION.lstrip("@")),
     ]
-    assert (loft.guidance_kind, loft.guides) == ("guides", 0)
+    # CADIR 11 lists no guide and no cross curve; IR 10 wrote `guidance {kind: "guides", path: []}`.
+    assert (loft.guidance_kind, loft.guides) == ("none", 0)
     assert loft.op == "new_body"
     assert (loft.closed, loft.solid, loft.ruled, loft.linearize) == (False, True, False, False)
 
@@ -66,7 +67,8 @@ def test_the_apex_is_the_one_point_left_once_the_origin_marker_is_discounted(cor
     design = corpus_design(SOPORTE)
     sketch = next(s for sid, s in design.sketches.items() if sid.endswith(APEX))
     points = [e for e in sketch.entities if e.kind == "point"]
-    assert len(points) == 3
+    # 2 under CADIR 11, which lists no origin marker: the two writings of the one position.
+    assert len(points) == 2
     assert _apex(sketch) == pytest.approx((-105.8825300823465, 136.24481707642244))
 
 
@@ -97,7 +99,7 @@ def test_the_engine_lofts_a_curved_section_to_a_point_now(tools, tmp_path):
     solid, not a body of roughly the right size (spec section 146).
     """
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("sketch.create", {"plane": "XZ", "name": "Circulo"})
         eng.execute("sketch.circle.center", {"center": [60, 0], "radius": 10})
         eng.execute("sketch.finish", {})
@@ -134,22 +136,28 @@ def test_the_corpus_loft_is_built_and_what_stands_behind_it_is_its_own_wall(corp
     """
     design = corpus_design(SOPORTE)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         after = eng.call("inspect_design", {"measure": False})
     by_ordinal = {r.ordinal: r for r in result.features}
     loft = by_ordinal[5]
     assert loft.status == "exact", (loft.status, loft.detail)
     assert loft.detail == ""
-    assert [w for w in loft.warnings if "the apex of this loft was drawn into" in w], loft.warnings
-    # The wall behind it, and the cascade it holds.
-    assert by_ordinal[6].status == "fallback"
-    assert "cadmpeg typed no definition for Vaciado" in by_ordinal[6].detail
-    assert [by_ordinal[o].status for o in (7, 8, 10, 11, 12)] == ["fallback"] * 5
+    # CADIR 11 shows what IR 10 did not: the "apex" sketch holds a curve projected from the other
+    # section (its first pole is the point IR 10 read as the apex), and the loft picks its region. So
+    # both sections are profiles and no apex is drawn.
+    assert not [w for w in loft.warnings if "the apex of this loft was drawn into" in w], loft.warnings
+    # The wall behind it moved on. cadmpeg 0.7 types the shell, by its definition; its removed face
+    # is bounded by a closed spline edge, which the reader places since lot 3, so the shell and the
+    # chamfer after it build. The next wall is `Chaflán2` (ordinal 8), one of whose three seed edges
+    # cadmpeg leaves `unresolved` (`not_found`), and the cascade behind it.
+    assert by_ordinal[6].status == "exact", by_ordinal[6].detail
+    assert by_ordinal[7].status == "exact"
+    assert [by_ordinal[o].status for o in (8, 10, 11, 12)] == ["fallback"] * 4
 
     apex_name = ctx.sketch_names[next(s for s in ctx.sketch_names if s.endswith(APEX))]
     drawn = next(s for s in after["sketches"] if s["name"] == apex_name)
-    assert (len(drawn.get("curves") or []), len(drawn.get("points") or [])) == (0, 2)
+    assert len(drawn.get("curves") or []) == 1  # the projected curve, a section of its own
 
 
 def test_a_loft_cadmpeg_left_untyped_is_refused_for_having_no_sections():

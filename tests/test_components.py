@@ -47,7 +47,7 @@ def test_components_are_built_with_fusion_nesting_and_own_their_sketches(tools, 
     whole = corpus_design("mango para lima.f3d")
     design = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal in (1, 5)])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(design, eng)
         components, by_id = _tree(eng)
     assert [r.status for r in result.features] == ["exact", "exact"]
@@ -69,9 +69,9 @@ def test_imported_bodies_join_the_component_fusion_owns_them_in(tools, corpus_de
     Collet, nested inside File Handle.
     """
     design = dataclasses.replace(corpus_design("mango para lima.f3d"), features=[])
-    step, _warnings = original_step(tools.cadmpeg, Path(design.source), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, Path(design.source), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         warnings = apply_fallback(ctx, result, step) + reconcile_components(ctx, result.imported_bodies)
         components, by_id = _tree(eng)
@@ -96,7 +96,7 @@ def test_a_design_without_components_builds_none(design, tools, tmp_path):
     """A single-component design is authored in the root, as before: no component is created."""
     one = dataclasses.replace(design, features=[f for f in design.features if f.ordinal == 0])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(one, eng)
         components, _by_id = _tree(eng)
     assert ctx.component_ids == {} and result.component_warnings == []
@@ -167,7 +167,7 @@ def test_the_placement_the_file_states_is_applied_and_read_back(tools, corpus_de
         ("identity", _placed_as(cut, "File Handle", transform=IDENTITY_ROWS)),
     ):
         with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ctx = replay(design, eng)
             runs[label] = (result, _sketches(eng), _placements(eng), _planes(eng))
     assert runs["placed"][0].component_warnings == []
@@ -182,7 +182,7 @@ def test_the_placement_the_file_states_is_applied_and_read_back(tools, corpus_de
         "the placement left its component's sketches off inside their own component"
     )
     # And those are the file's own numbers: `Sketch2` and `Sketch4` of Collet sit 51 and 73 mm up.
-    assert runs["placed"][3]["Sketch 1"] == [0.0, 0.0, 0.0]
+    assert runs["placed"][3]["Sketch1"] == [0.0, 0.0, 0.0]  # stored name; IR 10 gave `Sketch 1`
     assert sorted(runs["placed"][3].values()) == [
         [0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
@@ -204,7 +204,7 @@ def test_a_placement_that_resizes_its_component_is_reported_and_not_applied(tool
     runs = {}
     for label, design in (("plain", cut), ("scaled", _placed_as(cut, "Collet", scale=(2.0, 2.0, 2.0)))):
         with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ctx = replay(design, eng)
             runs[label] = (result, _sketches(eng), _placements(eng), _planes(eng))
     assert runs["scaled"][0].component_warnings == [_scaled("Collet")]
@@ -225,7 +225,7 @@ def test_a_half_turn_placement_is_applied(tools, corpus_design, tmp_path):
     design = corpus_design("Caja parametrica v2.f3d")
     cut = dataclasses.replace(design, features=[])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(cut, eng)
         placed = _placements(eng)
     assert result.component_warnings == []
@@ -247,7 +247,7 @@ def test_a_grounded_first_component_is_still_placed(tools, corpus_design, tmp_pa
     whole = corpus_design("mango para lima.f3d")
     cut = dataclasses.replace(whole, features=[])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, _ctx = replay(cut, eng)
         placed = _placements(eng)
         grounded = {
@@ -281,9 +281,9 @@ def test_a_placed_component_builds_its_geometry_where_the_original_has_it(tools,
     """
     whole = corpus_design("mango para lima.f3d")
     design = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal in (1, 3)])
-    step, _warnings = original_step(tools.cadmpeg, Path(whole.source), tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, Path(whole.source), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(design, eng)
         built = ctx.body_names[next(f for f in design.features if f.ordinal == 3).outputs[0]]
         ours = next(b for b in eng.measure()["bodies"] if b["name"] == built)
@@ -313,7 +313,7 @@ def test_a_chain_of_placements_composes_from_the_inside_out(tools, corpus_design
     cut = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal in (1, 5)])
     nested = _placed_as(_placed_as(cut, "File Handle", transform=quarter), "Collet", transform=along_x)
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         result, ctx = replay(nested, eng)
         placed = _placements(eng)
         # `Sketch 2` is File Handle's own; `Sketch1` is one of Collet's, at its component origin.

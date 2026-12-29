@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from f3d2solidcraft.engine import CommandRefused
@@ -10,45 +9,18 @@ from f3d2solidcraft.mappers import Context
 from f3d2solidcraft.mappers.components import IMPORT_HOLDER
 from f3d2solidcraft.pairing import declared_name
 from f3d2solidcraft.replay import ReplayResult
-from f3d2solidcraft.tools import ToolFailed, run_tool
-
-_CHECK_ERROR = re.compile(r"^\s*\[error/(\w+)\] (.*?)(?: \([^()]*\))?$", re.MULTILINE)
+from f3d2solidcraft.tools import run_tool
 
 
-def original_step(cadmpeg: Path, source: Path, out: Path) -> tuple[Path, list[str]]:
+def original_step(cadmpeg: Path, source: Path, out: Path) -> Path:
     """The design's bodies as STEP, hidden ones included; internal only (fallback and verification).
 
     source may be the .f3d or the CADIR JSON already dumped from it, which skips a second decode.
-    When cadmpeg's own check refuses the export, it is redone with --allow-errors and the check
-    errors come back as warnings: an imperfect B-rep beats a missing body.
+    cadmpeg 0.7 writes the file whatever its check finds unless told `--reject-errors`, and no
+    longer has the `--allow-errors` this used to retry with: an imperfect B-rep beats a missing body.
     """
-    args = [str(cadmpeg), "convert", str(source), "-o", str(out), "--force"]
-    try:
-        run_tool(args, 600)
-    except ToolFailed as exc:
-        if "refusing to export" not in str(exc):
-            raise
-        run_tool([*args, "--allow-errors"], 600)
-        return out, check_warnings(str(exc))
-    return out, []
-
-
-def check_warnings(text: str) -> list[str]:
-    """One warning per kind of cadmpeg check error, with its count (and worst deviation if geometric)."""
-    kinds: dict[str, list[str]] = {}
-    for kind, message in _CHECK_ERROR.findall(text):
-        kinds.setdefault(kind, []).append(message)
-    warnings = []
-    for kind, messages in kinds.items():
-        head = f"cadmpeg check: {len(messages)}\u00d7 {kind}"
-        deviations = [float(m) for m in re.findall(r"\bby ([0-9.]+)", " ".join(messages))]
-        if deviations:
-            warnings.append(
-                f"{head} (max deviation {max(deviations):.3g}) \u2014 imported geometry may be inexact"
-            )
-        else:
-            warnings.append(f"{head} ({messages[0].removeprefix('Fusion ')})")
-    return warnings
+    run_tool([str(cadmpeg), "convert", str(source), "-o", str(out), "--force"], 600)
+    return out
 
 
 def same_body(

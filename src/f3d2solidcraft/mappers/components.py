@@ -294,9 +294,25 @@ def placed_point(ctx: Context, point: Vec3) -> Vec3:
 
 
 def holder_of(ctx: Context, key: str) -> str | None:
-    """Which component of the design owns this body or sketch, by cadmpeg id."""
-    owner = _owner_of(ctx).get(key)
+    """Which component of the design owns this body or sketch, by cadmpeg id.
+
+    A body no component lists, because a later feature consumed it (a combine's tool), is still
+    known by its B-rep stream: cadmpeg names a body `f3d:brep/<stream>/brep:entity#n`, and each
+    component's bodies live in one stream of their own (measured on a public design: three
+    definitions, three streams, none shared).
+    """
+    owners = _owner_of(ctx)
+    owner = owners.get(key)
+    if owner is None and _BREP_ENTITY in key:
+        stream = key.split(_BREP_ENTITY)[0]
+        holders = {
+            o.id for k, o in owners.items() if k.split(_BREP_ENTITY)[0] == stream and _BREP_ENTITY in k
+        }
+        return next(iter(holders)) if len(holders) == 1 else None
     return owner.id if owner is not None else None
+
+
+_BREP_ENTITY = "/brep:entity#"
 
 
 def _owner_of(ctx: Context) -> dict[str, Component]:
@@ -344,11 +360,32 @@ def create_components(ctx: Context) -> list[str]:
             warnings.append(f"component {component.name} was refused: {exc.message}")
             continue
         ctx.component_ids[component.id] = created.get("component", component.name)
-        warnings.extend(
-            f"component {component.name}: {said}" for said in place(occ, created.get("occurrence"), ctx)
-        )
+        ctx.pending_placements.append((occ, created.get("occurrence"), component.name))
     if ctx.component_ids:
         activate(ROOT, ctx)
+    return warnings
+
+
+def apply_placements(ctx: Context) -> list[str]:
+    """Move every component still where it was modelled to where the file places it; warnings.
+
+    Not when the component is made: a Fusion timeline builds components where they were modelled
+    and moves them at its assembly features (a joint, a captured position), so a feature that
+    reaches into another component's geometry before them sees it unmoved. Read on a public design:
+    an extrude from a face of a turned component, and the cut its body then takes from a ball of
+    that component, both land where the component sat before it was turned; placed from the start,
+    the ball stood 130 mm away and the cut removed nothing. The replay calls this at its first
+    assembly feature, and at its end for a design that has none.
+    """
+    warnings: list[str] = []
+    if ctx.pending_placements:
+        active = ctx.active_component
+        for occ, occurrence, name in ctx.pending_placements:
+            warnings.extend(f"component {name}: {said}" for said in place(occ, occurrence, ctx))
+        ctx.pending_placements.clear()
+        if active is not None:
+            ctx.active_component = None
+            activate(active, ctx)
     return warnings
 
 

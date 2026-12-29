@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -47,35 +46,23 @@ class CommandRefused(EngineError):
         self.message = message
 
 
-# Advice SolidCraft appends to a tool result's text, after the JSON. 0.22.1 adds one to every
-# single result ("this is a headless session because the SolidCraft app was not found…"), which is
-# fair enough for a person reading it and fatal for `json.loads`. The answers themselves are
-# unchanged from 0.16.2 — same tools, same keys, same shapes — so the whole 0.16.2-to-0.22.1 break
-# was this trailing sentence making every parse fail and `call` hand back the raw string instead.
-_ADVICE = re.compile(r"\s*Note: [^\n]*?\bheadless session\b.*\Z", re.DOTALL)
+def _reply(tool: str, result: dict) -> Any:
+    """A tool's answer, read from the data the engine sends beside its text.
 
-
-def _without_advice(text: str) -> str:
-    return _ADVICE.sub("", text).strip()
-
-
-def _answer(text: str) -> Any:
-    """A tool's answer: its JSON, ignoring any prose the engine appends after it.
-
-    Parsed with `raw_decode` rather than `loads` so it does not matter what follows the JSON or
-    which version wrote it — the first value is the answer. Text that is not JSON at all comes back
-    as text, as it always did, with the advice taken off.
+    Up to 0.45 the answer was the text, parsed as JSON, and every SolidCraft release that changed
+    the advice it appends after that JSON broke the parse: 0.22.1's "Note: ... headless session"
+    was stripped by a pattern, and 0.70's "This session stays headless ..." slipped past it, so
+    every conversion died on its first `inspect_design` (`'str' object has no attribute 'get'`).
+    The engine runs with `--structured` now, which puts the reply in `structuredContent.result` as
+    data, so no prose is ever parsed. A refusal's result is its message, or for a `batch` the
+    failure report, which the message carries as JSON.
     """
-    stripped = text.lstrip()
-    try:
-        value, end = json.JSONDecoder().raw_decode(stripped)
-    except ValueError:
-        return _without_advice(text) or text
-    # Only the advice may follow the answer. Without this, prose that merely starts like JSON comes
-    # back as a truncated value: raw_decode reads "12 bodies removed" as the number 12 and drops the
-    # rest, where `loads` used to fail and hand back the sentence.
-    if _without_advice(stripped[end:]):
-        return _without_advice(text) or text
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or "result" not in structured:
+        raise EngineError(f"{tool}: the engine gave no structured reply (SolidCraft 0.75 or newer is needed)")
+    value = structured["result"]
+    if result.get("isError"):
+        raise CommandRefused(tool, value if isinstance(value, str) else json.dumps(value))
     return value
 
 
@@ -120,7 +107,9 @@ class Engine:
         self.close()
 
     def start(self) -> None:
-        args = [str(self.cli), "mcp"]
+        # Headless, so a conversion never drives a SolidCraft window the user has open; structured,
+        # so every reply comes as data (`_reply`).
+        args = [str(self.cli), "mcp", "--headless", "--structured"]
         for path in self.allow_paths:
             args += ["--allow-path", str(path)]
         self._proc = subprocess.Popen(
@@ -216,20 +205,35 @@ class Engine:
         return self._answer(tool, args, timeout)
 
     def _answer(self, tool: str, args: dict | None = None, timeout: float | None = None) -> Any:
-        result = self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout)
-        text = "".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
-        if result.get("isError"):
-            raise CommandRefused(tool, _without_advice(text))
-        return _answer(text)
+        return _reply(tool, self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout))
+
+    def query(self, command: str, params: dict | None = None) -> Any:
+        """Run a command without counting it as a change: a read (`model.faces`), a file operation.
+
+        Commands go through `call_command`, the tool 0.75 lists for them; 0.45's `execute` still
+        answers by name but is no longer listed, so nothing here relies on it.
+        """
+        try:
+            return self.call("call_command", {"id": command, "params": params or {}})
+        except CommandRefused as exc:
+            raise CommandRefused(command, exc.message) from None
 
     def execute(self, command: str, params: dict | None = None) -> Any:
         """Run a command. One that changes the design is one undo step; a query (`expr.evaluate`) is none."""
-        try:
-            out = self.call("execute", {"command": command, "params": params or {}})
-        except CommandRefused as exc:
-            raise CommandRefused(command, exc.message) from None
+        out = self.query(command, params)
         self.mutations += 1
         return out
+
+    def new_design(self, name: str | None = None) -> None:
+        """Replace the session's design with an empty one."""
+        self.query("file.new", {} if name is None else {"name": name})
+
+    def save(self, path: Path) -> None:
+        self.query("file.save", {"path": str(path)})
+
+    def open(self, path: Path) -> None:
+        """Open a design or a STEP file in place of the session's design."""
+        self.query("doc.open", {"path": str(path)})
 
     def batch(self, commands: list[dict]) -> list[Any]:
         """Run several commands in one round trip; all or nothing."""
@@ -370,8 +374,15 @@ class Engine:
         design = self.call("inspect_design", {"measure": False, "sketches": False})
         return [int(f["id"]) for f in design.get("timeline") or [] if f.get("id") is not None]
 
+    def timeline_names(self) -> dict[int, str]:
+        """The name of each feature in the timeline, by its id."""
+        design = self.call("inspect_design", {"measure": False, "sketches": False})
+        return {
+            int(f["id"]): str(f.get("name")) for f in design.get("timeline") or [] if f.get("id") is not None
+        }
+
     def undo(self) -> None:
-        self.call("undo", {})
+        self.query("edit.undo")
 
     def undo_depth(self) -> int:
         """Steps on the engine's undo stack (not every command pushes one, e.g. sketch.finish)."""

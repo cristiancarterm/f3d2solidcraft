@@ -28,8 +28,8 @@ def test_every_feature_of_the_sample_is_paired_and_nothing_is_said_about_it(desi
     assert design.unpaired == []
     assert not any("could not be paired" in w for w in design.warnings)
     by_name = {f.name: f for f in design.features}
-    assert by_name["Extrude 1"].parameters == ("d5", "d6")
-    assert by_name["Extrude 1"].item is not None
+    assert by_name["Extrude1"].parameters == ("d5", "d6")  # the stored name; IR 10 gave `Extrude 1`
+    assert by_name["Extrude1"].item is not None
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +51,7 @@ def saved(tools, tmp_path_factory):
             out, report_path = folder / "out.solidcraft", folder / "out.report.json"
             code = main(["convert", str(source), "-o", str(out), "--report", str(report_path)])
             with Engine(tools.solidcraft_cli, [folder]) as eng:
-                eng.call("open", {"path": str(out)})
+                eng.open(out)
                 listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             linked = [
                 (p["source"], p.get("feature") or "", p["expression"])
@@ -67,19 +67,26 @@ def saved(tools, tmp_path_factory):
 
 
 def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_parameters(saved):
-    """5 extrude distances follow a parameter (`d125` reads `LatchFrameThickness`, the name it
+    """7 extrude distances follow a parameter, 5 under IR 10 (`d125` reads `LatchFrameThickness`, the name it
     restates) and 23 sketch dimensions do (8 before 0.4.2, when a dimension was matched by value and
     placed by ezf3d's position; the 24th, a `repeated_diameter` over two free circles, is a reference
     since the review of 0.4.2, as the file does not say which circle it is on); the counts and the verification are what they were before the pairing."""
     code, report, linked = saved("Caja parametrica v2.f3d")
     assert code == 0 and report["verification"]["ok"] is True
     assert report["unpaired_features"] == 0
-    assert report["counts"] == {"exact": 21, "inferred": 0, "fallback": 2, "failed": 14, "skipped": 0}
-    extrudes = [
-        (feature, expression) for source, feature, expression in linked if feature.startswith("Extrude")
-    ]
-    assert len(extrudes) == 5
-    assert ("Extrude 7", "LatchFrameThickness") in extrudes
+    # CADIR 11 (cadmpeg 0.7.18): 49 timeline features where IR 10 listed 37; 21 exact, 2 fallback
+    # and 14 failed under IR 10. `Latch Extrude` is exact since its offset start is read.
+    # Lot 3: 35 exact, 1 inferred, 13 fallback; 41 / 1 / 3 since the opaque joints and positions
+    # condemn no body (4 failed: those four, which make none), every root under data cadmpeg 0.7.18
+    # leaves out.
+    assert report["counts"] == {"exact": 41, "inferred": 1, "fallback": 3, "failed": 4, "skipped": 0}
+    # The user's own feature names: 7 extrudes followed a parameter (5 under IR 10, named `Extrude N`);
+    # 14 links since lot 3, which rebuilds more extrudes and links a second side and a start offset
+    # (16 for a while: `Latch Extrude` was left built twice past the undo cap, see test_overlap_rollback);
+    # 15 once the joints condemn no body and the extrude after them is rebuilt.
+    extrudes = [(feature, expression) for source, feature, expression in linked if "Extrude" in feature]
+    assert len(extrudes) == 15, extrudes
+    assert ("Latch Frame Extrude", "LatchFrameThickness") in extrudes
     assert len([x for x in linked if x[0] == "sketch"]) == 23
 
 
@@ -112,7 +119,8 @@ def test_the_saved_mango_revolves_follow_their_angle(saved):
     `d21` and `d30` are plain numbers (`360.0 deg`), so they keep a `fusion_dN` of their own."""
     code, _report, linked = saved("mango para lima.f3d")
     assert code == 0
-    revolves = sorted(expression for source, feature, expression in linked if feature == "Revolve 2")
+    # the stored name; IR 10 gave `Revolve 2`
+    revolves = sorted(expression for source, feature, expression in linked if feature == "Revolve2")
     assert revolves == ["-fusion_d30", "fusion_d21"]
 
 
@@ -160,7 +168,7 @@ def test_an_alias_or_a_formula_of_the_users_names_is_used_as_written_and_not_cre
     dimension is handed is the name or the formula itself, valued by the engine as the file says."""
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         from f3d2solidcraft.mappers import Context
 
         ctx = Context(eng, design, {}, {}, {}, {}, {})
@@ -202,7 +210,7 @@ def test_follows_refuses_a_formula_whose_value_does_not_match(tools, corpus_desi
     """`follows` checks the engine's value of a formula as it checks a parameter's."""
     design = corpus_design("Caja parametrica v2.f3d")
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         from f3d2solidcraft.mappers import Context
 
         ctx = Context(eng, design, {}, {}, {}, {}, {})
@@ -218,12 +226,15 @@ def test_the_saved_caja_shows_the_users_names_and_formulas(saved):
     code, report, linked = saved("Caja parametrica v2.f3d")
     assert code == 0 and report["verification"]["ok"] is True
     expressions = {expression for _source, _feature, expression in linked}
-    assert ("Extrude 7", "LatchFrameThickness") in {(f, e) for _s, f, e in linked}
+    # the user's own feature name, which CADIR 11 gives (IR 10 gave `Extrude 7`)
+    assert ("Latch Frame Extrude", "LatchFrameThickness") in {(f, e) for _s, f, e in linked}
     assert "CaseExteriorWidth" in expressions  # a sketch dimension, d7
     assert "HingeDiameter / 2" in expressions  # a formula dimension, d34
     # `d35` is `45 deg`, a plain number, so it keeps a parameter of its own (see the test after this
     # one); it shows here since 0.4.2, when an angular sketch dimension started to arrive.
-    plain = {"fusion_d35"}
+    # `d52` (360 deg) and `d130` (-180 deg) are the angles of two revolves rebuilt since lot 3, and
+    # `d234` and `d236` plain numbers of features the joints no longer condemn.
+    plain = {"fusion_d35", "fusion_d52", "fusion_d130", "fusion_d234", "fusion_d236"}
     assert not [e for e in expressions - plain if re.search(r"\bfusion_d\d+\b|\bd\d+_\d+\b", e)], expressions
 
 
@@ -255,14 +266,14 @@ def test_changing_a_users_parameter_in_the_saved_caja_reaches_the_features_that_
     assert code == 0
     out = _outputs["Caja parametrica v2.f3d"]
     with Engine(tools.solidcraft_cli, [out.parent]) as eng:
-        eng.call("open", {"path": str(out)})
+        eng.open(out)
 
         def by_expression():
             listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             return [(p["expression"], p["value"]) for p in listed if p.get("source") != "user"]
 
         before = by_expression()
-        eng.call("set_parameter", {"name": "CaseExteriorWidth", "value": "160 mm"})
+        eng.execute("parameters.change", {"name": "CaseExteriorWidth", "expression": "160 mm"})
         after = by_expression()
     widths = [value for expression, value in before if expression == "CaseExteriorWidth"]
     assert widths and set(widths) == {150.0}

@@ -62,7 +62,7 @@ def _body_for(feature: Feature, ctx: Context) -> str:
 
 
 def _faces(ctx: Context, body: str) -> list[dict]:
-    answer = ctx.engine.call("execute", {"command": "model.faces", "params": {"body": body}})
+    answer = ctx.engine.query("model.faces", {"body": body})
     if isinstance(answer, list):
         return [f for f in answer if isinstance(f, dict)]
     if isinstance(answer, dict):
@@ -105,12 +105,54 @@ def _pick(ctx: Context, body: str, axis: int, where: float) -> dict:
     )
 
 
+def _by_points(feature: Feature, ctx: Context, spec) -> list[str]:
+    """A shell whose removed faces the file locates by a point inside each: picked by those points.
+
+    Inward, as the open shells are measured to be (below). A point names its face whatever plane it
+    lies in and however many faces share that plane, which the plane of its edges does not.
+    """
+    body = _body_for(feature, ctx)
+    points = [list(placed_point(ctx, p)) for p in spec.face_points]
+    try:
+        ctx.engine.execute(
+            "solid.shell",
+            {"faces": points, "thickness": f"{spec.thickness_mm} mm", "direction": "inside", "body": body},
+        )
+    except CommandRefused as exc:
+        raise Unsupported(
+            f"the engine cannot shell {body!r} at the {len(points)} face(s) the file locates: {exc.message}"
+        ) from None
+    said = f"{len(points)} removed face(s) picked by a point inside each, built inward"
+    return [said, "the file's `outward` flag was not used"] if spec.outward else [said]
+
+
+def _closed(feature: Feature, ctx: Context, spec) -> list[str]:
+    """A shell that removes no face: the body hollowed into a closed wall of that thickness.
+
+    Inward, as the open shells are measured to be (below): the outside of the body is unchanged.
+    """
+    body = _body_for(feature, ctx)
+    try:
+        ctx.engine.execute(
+            "solid.shell",
+            {"faces": [], "thickness": f"{spec.thickness_mm} mm", "direction": "inside", "body": body},
+        )
+    except CommandRefused as exc:
+        raise Unsupported(f"the engine cannot hollow {body!r} into a closed wall: {exc.message}") from None
+    said = "no face is removed: the body is hollowed into a closed wall, built inward"
+    return [said, "the file's `outward` flag was not used"] if spec.outward else [said]
+
+
 @register("Shell")
 @definition("shell")
 def map_shell(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
     spec = feature.shell
     if spec is None:
         raise Unsupported("the file does not give this shell's thickness")
+    if spec.closed:
+        return _closed(feature, ctx, spec)
+    if spec.face_points:
+        return _by_points(feature, ctx, spec)
     if not spec.bounding_points:
         raise Unsupported(
             "the file names this shell's removed faces as an opaque operand group, so which faces "

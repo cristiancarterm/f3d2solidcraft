@@ -22,6 +22,7 @@ from f3d2solidcraft.engine import BodyUnmeasurable, CommandRefused, Engine, Engi
 from f3d2solidcraft.fallback import apply_fallback, name_bodies, original_step
 from f3d2solidcraft.mappers import MAPPERS
 from f3d2solidcraft.mappers.components import reconcile_components
+from f3d2solidcraft.model import Design
 from f3d2solidcraft.oracle import Oracle, OracleUnavailable, PlacementsUnmeasurable
 from f3d2solidcraft.paint import paint_native
 from f3d2solidcraft.reader import read_design
@@ -60,7 +61,6 @@ def _in_engine(
     tmp: Path,
     tools: Tools,
     strict: bool,
-    step_warnings: list[str],
     unmeasurable: set[str],
     progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple:
@@ -76,7 +76,7 @@ def _in_engine(
     """
     with Engine(tools.solidcraft_cli, [tmp]) as eng:
         eng.unmeasurable = set(unmeasurable)
-        eng.call("new_design", {"name": out.stem})
+        eng.new_design(out.stem)
         # Without the original to ask, the conversion still runs: every feature that
         # needs inference simply falls back, as it did before M1.
         oracle_warnings: list[str] = []
@@ -93,7 +93,7 @@ def _in_engine(
             # The reference the oracle already read *is* the original, so the verification
             # takes its view of it from there instead of opening the STEP again at the end.
             original = _reference_reading(oracle)
-        fallback_warnings = step_warnings + oracle_warnings + apply_fallback(ctx, result, step, original)
+        fallback_warnings = oracle_warnings + apply_fallback(ctx, result, step, original)
         # Right after the import, so everything below reads the names the design gives its
         # bodies rather than the STEP export's: the rebuild check and the measurement the
         # verification reports, the component reconciliation and the visibility replay.
@@ -123,7 +123,7 @@ def _in_engine(
         # So the placements are counted again right before the save, from the same free listing,
         # and anything lost is the verification's to report rather than the file's to hide.
         placements_lost = dict(measured_placements - eng.placements_by_body())
-        eng.call("save", {"path": str(saved)})
+        eng.save(saved)
         if original is None:
             # No oracle, or it stopped answering: read the original the long way. Opening
             # the STEP replaces the design in the session, so it happens after the save.
@@ -160,6 +160,13 @@ def _in_engine(
         )
 
 
+def _unverified(design: Design) -> str:
+    """Why there was no original to compare with: a design with no solid has none to give."""
+    if not design.bodies:
+        return "the design holds no solid body (sketches or drawings only), so there is nothing to compare"
+    return "the original could not be read"
+
+
 def convert(
     f3d: Path,
     out: Path,
@@ -188,7 +195,7 @@ def convert(
             design = read_design(f3d, tools.cadmpeg, tmp)
             # left by read_design; ~25x the .f3d, so it goes as soon as possible
             cadir = tmp / "design.cadir.json"
-            step, step_warnings = original_step(tools.cadmpeg, cadir, tmp / "original.step")
+            step = original_step(tools.cadmpeg, cadir, tmp / "original.step")
             cadir.unlink()
             (tmp / "design.cadir.fidelity.json").unlink(missing_ok=True)  # cadmpeg dump writes it alongside
             # Where the engine saves: in the temp dir, which is a local folder it accepts, and in a
@@ -227,7 +234,6 @@ def convert(
                         tmp,
                         tools,
                         strict,
-                        step_warnings,
                         unmeasurable,
                         progress=progress,
                     )
@@ -254,11 +260,16 @@ def convert(
             verification = (
                 compare(original, converted)
                 if original is not None
-                else Verification(unverified="the original could not be read")
+                else Verification(unverified=_unverified(design))
             )
             verification.rebuild_error = rebuild_error
             verification.placements_lost = placements_lost
             verification.rebuild_parameter = rebuild_parameter
+            if verification.meshes:
+                fallback_warnings.append(
+                    f"{len(verification.meshes)} mesh body(ies) left out of the verification, as a STEP "
+                    f"export holds no mesh: {', '.join(verification.meshes)}"
+                )
             # Said out loud, because the verification passing while a body was never looked at is
             # exactly the thing a reader has to be able to tell apart (spec section 133).
             if verification.unmeasured_original or verification.unmeasured_converted:

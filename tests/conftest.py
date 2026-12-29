@@ -181,7 +181,7 @@ def aside_ctx(tools):
     @contextmanager
     def load(design):
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             yield Context(eng, design, {}, {}, {}, {}, {})
 
     return load
@@ -222,7 +222,7 @@ def corpus_ctx(tools, tmp_path):
             pytest.skip(f"private corpus file missing: {path}")
         design = read_design(path, tools.cadmpeg, tmp_path)
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             yield Context(eng, design, {}, {}, {}, {}, {})
 
     return load
@@ -240,7 +240,7 @@ def saved_tree(tools):
 
     def read(path: Path) -> tuple[list[dict], list[str]]:
         with Engine(tools.solidcraft_cli, [path.parent]) as eng:
-            eng.call("open", {"path": str(path)})
+            eng.open(path)
             tree = eng.execute("component.list", {"compact": True, "bodies": True})["components"]
             deletable = []
             for c in tree:

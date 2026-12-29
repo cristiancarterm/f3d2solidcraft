@@ -1,8 +1,8 @@
-"""The corpus's two Shells: what the file gives, and why the wall still cannot be built.
+"""The corpus's two Shells: what the file gives, and how the wall came to be built.
 
 The one family of the section 138 census with a complete recipe and no mapper. The recipe is read
-here and the face it names is found; what stops it is the kernel, in its own words (spec sections 141
-to 143).
+here and the face it names is found; what stopped it was the kernel, in its own words (spec sections
+141 to 143), until SolidCraft 0.75.0 built the wall.
 """
 
 import math
@@ -23,7 +23,7 @@ def _shells(design):
 def test_the_reader_reads_both_shells_whole(corpus_design):
     """What the file says, pinned: thickness, direction, and the removed face's boundary.
 
-    Both of `Caja parametrica v2`'s shells are 4.5 mm and `outward`, and both name **one** removed
+    Both of `Caja parametrica v2`'s shells are 4.5 mm and `inside` (IR 10 read `outward`), and both name **one** removed
     face through the kernel history — not as the opaque operand group that makes `delete_face`
     unreachable (spec section 141). `feature_input_topologies` gives geometry for all 8 edges that
     bound it, which is what makes the face findable at all.
@@ -33,7 +33,7 @@ def test_the_reader_reads_both_shells_whole(corpus_design):
     for ordinal in SHELLS:
         spec = shells[ordinal].shell
         assert spec.thickness_mm == pytest.approx(4.5)
-        assert spec.outward is True
+        assert spec.outward is False  # `inside`, as CADIR 11 says; IR 10 said `outward: true`
         assert len(spec.bounding_points) == 8, (ordinal, spec.bounding_points)
 
 
@@ -57,8 +57,10 @@ def test_the_bounding_edges_of_each_shell_share_one_plane(corpus_design):
         assert max(p[1] for p in points) - min(p[1] for p in points) > 50.0
 
 
-def test_the_face_is_found_and_the_engine_refuses_the_wall(corpus_design, tools, tmp_path):
-    """The measured end of it: the face is identified, and the kernel cannot build the wall.
+def test_the_face_is_found_and_the_engine_builds_the_wall(corpus_design, tools, tmp_path):
+    """The measured end of it: the face is identified, and the wall is built (it was refused before).
+
+    What follows is the record of the refusals up to SolidCraft 0.43.0 and IR 10.
 
     The refusal carries both halves, because each is a different fact. The face **was** found — the
     one face of the body in the plane the 8 edges share, by the name `model.faces` gives it — and
@@ -92,25 +94,20 @@ def test_the_face_is_found_and_the_engine_refuses_the_wall(corpus_design, tools,
     whole = corpus_design(CAJA)
     before = dataclasses.replace(whole, features=[f for f in whole.features if f.ordinal <= 4])
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         _result, ctx = replay(before, eng, None)
         shell = _shells(whole)[SHELLS[0]]
         activate_owner(shell, ctx)
-        with pytest.raises(Unsupported) as refused:
-            MAPPERS["Shell"](shell, ctx)
-    said = str(refused.value)
-    assert "the one face of the body in z = 22.0000" in said, said
-    assert "8 bounding edges share" in said, said
-    assert "the engine cannot build the wall inward" in said, said
-    # The kernel refuses the offset, and *why* it says depends on the platform as well as the
-    # version. SolidCraft 0.43.0 on macOS: "a gap in its offset's loops cannot be bridged within
-    # tolerance"; the same 0.43.0 on Linux (measured on the public CI's steps, spec section 153): "an
-    # edge of its offset closes to nothing: a vertex moves onto or past the edge's other end". 0.40.1
-    # said "the offset of face 10 leaves a gap in its loops" and 0.30.1 "the move is larger than a
-    # wall or step is thick (faces would cross)". Many wordings, one wall (spec sections 143 to 151),
-    # so what is asserted is the refusal, not its words.
-    assert "SMLib shell: operation: the offset is refused" in said, said
-    assert "the file says `outward`, which this mapper does not use" in said, said
+        warnings = MAPPERS["Shell"](shell, ctx)
+        bodies = ctx.engine.measure()["bodies"]
+    # Re-measured on CADIR 11 (cadmpeg 0.7.18) and SolidCraft 0.75.0: the same face is found from
+    # the same 8 points, the file now says the wall goes `inside` (IR 10 said `outward: true`), and
+    # the engine builds it. The refusals of 0.30.1 to 0.43.0 quoted above are history.
+    # Since the reader gives a point inside each removed face, that point picks the face, whatever
+    # plane it lies in; the plane of the 8 bounding edges is left for files that give no such point.
+    assert warnings == ["1 removed face(s) picked by a point inside each, built inward"], warnings
+    assert shell.shell.bounding_points and shell.shell.face_points
+    assert len(bodies) == 1 and bodies[0]["volume_mm3"] > 0
 
 
 def test_a_plane_the_points_do_not_share_is_refused_rather_than_fitted(corpus_design):

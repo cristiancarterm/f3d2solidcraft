@@ -22,8 +22,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.13", "3.14"]
     env:
-      SOLIDCRAFT: "0.43.0"
-      CADMPEG: "0.6.11"
+      SOLIDCRAFT: "0.75.0"
+      CADMPEG: "0.7.18"
       SAMPLE_URL: https://github.com/user-attachments/files/33617507/test.weird.box_f3d.zip
     defaults:
       run:
@@ -153,7 +153,7 @@ jobs:
       - name: Install SolidCraft from its .msi and show where solidcraft-cli.exe lands
         shell: pwsh
         run: |
-          $v = "0.43.0"
+          $v = "0.75.0"
           $msi = "solidcraft-$v-windows-x64.msi"
           $url = "https://github.com/tangency-labs/solidcraft/releases/download/v$v"
           Invoke-WebRequest "$url/$msi" -OutFile $msi

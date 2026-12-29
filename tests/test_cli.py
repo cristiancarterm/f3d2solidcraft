@@ -6,7 +6,7 @@ import pytest
 
 from f3d2solidcraft.cli import main
 from f3d2solidcraft.engine import Engine
-from f3d2solidcraft.mappers import MAPPERS, Unsupported
+from f3d2solidcraft.mappers import MAPPERS
 
 REFERENCE_NAME = "f3d2solidcraft reference"
 
@@ -41,23 +41,29 @@ def test_convert_writes_design_and_report(sample_f3d, tools, tmp_path):
     assert report["verification"]["ok"] is True
     assert report["counts"]["exact"] >= 2
     assert len(report["features"]) == 26
-    # The truth for this sample under cadmpeg 0.6.8: two of its three bodies are the replay's own.
+    # CADIR 11 (cadmpeg 0.7): the finished sample has one body, imported. The two IR 10 counted as
+    # the replay's own were consumed by a later join, so nothing native is left to rebuild.
+    # Before, under cadmpeg 0.6.8: two of its three bodies were the replay's own.
     # 0.6.7 typed the first extrude `sketch_profiles` with an index no region matched, so it fell
     # back and took the bodies with it; 0.6.8 types it `sketch_regions` with a trimmed region, which
     # the mapper measures and rebuilds — so the rebuild check is exercised now and runs on the
     # parameter `fusion_d11` without error (spec section 95).
-    assert report["bodies"] == {"native": 2, "imported": 1}
-    assert report["verification"]["rebuild_parameter"] == "fusion_d11"
+    # Lot 3: the one finished body is the replay's own lot 3 (surface extrude, Delete Face, joins onto every target the file names), and the
+    # rebuild check runs on `fusion_d5`.
+    assert report["bodies"] == {"native": 1, "imported": 0}
+    assert report["verification"]["rebuild_parameter"] == "fusion_d5"
     assert report["verification"]["rebuild_error"] is None
-    # What the run spent of the oracle travels with the counts: this sample asks it nothing, and a
-    # run that crossed the clock ceiling would say so here instead of in nobody's notes (§131).
-    assert report["oracle"] == {
-        "asked": 0,
+    # What the run spent of the oracle travels with the counts, and a run that crossed the clock
+    # ceiling would say so here instead of in nobody's notes (§131). Under CADIR 11 this sample asks
+    # it 4 times (it asked nothing under IR 10), so the seconds are a measure and only bounded here.
+    oracle = report["oracle"]
+    assert {k: oracle[k] for k in ("asked", "budget", "clock_ceiling", "clock_exceeded")} == {
+        "asked": 4,
         "budget": 60,
-        "seconds": 0.0,
         "clock_ceiling": 400.0,
         "clock_exceeded": False,
     }
+    assert 0.0 < oracle["seconds"] < oracle["clock_ceiling"]
 
 
 #: A design named with accents, an ñ, an en dash and a letter outside Windows' ANSI code page (cp1252),
@@ -167,8 +173,8 @@ def test_convert_saves_to_a_network_unc_path(sample_f3d, tools, tmp_path, unc):
 def test_convert_summary_says_where_bodies_come_from(sample_f3d, tools, tmp_path, capsys):
     assert main(["convert", str(sample_f3d), "-o", str(tmp_path / "box.solidcraft")]) == 0
     text = capsys.readouterr().out
-    assert "  bodies: 2 native, 1 imported" in text
-    assert "  rebuild: fusion_d11 ok" in text
+    assert "  bodies: 1 native, 0 imported" in text  # its one body is the replay's own (lot 3)
+    assert "  rebuild: fusion_d5 ok" in text
     assert "  verified: yes" in text
 
 
@@ -224,7 +230,7 @@ def test_the_saved_design_keeps_nothing_of_the_reference(sample_f3d, tools, tmp_
     out = tmp_path / "box.solidcraft"
     assert main(["convert", str(sample_f3d), "-o", str(out)]) == 0
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("open", {"path": str(out)})
+        eng.open(out)
         opened = eng.call("inspect_design", {"measure": False, "sketches": False})
     assert opened["bodies"], "nothing was read back; this proves nothing about the reference"
     names = [t.get("name") for t in opened["timeline"]]
@@ -239,18 +245,21 @@ def test_a_mapper_is_handed_the_oracle_during_a_real_convert(sample_f3d, tools, 
     """Context.oracle really reaches a mapper mid-conversion, not just in a unit test."""
     seen: list[bool] = []
 
-    def peek(feature, ctx):
-        seen.append(ctx.oracle is not None)
-        raise Unsupported("registered only to look at the oracle")
-
     rep = tmp_path / "box.report.json"
-    # Unmapped until now, so the feature falls back either way and the conversion is unchanged.
-    MAPPERS["SurfaceDeleteFace"] = peek
+    # The extrude mapper is wrapped, not replaced, so the conversion is unchanged. (It used to be an
+    # unmapped SurfaceDeleteFace, which CADIR 11 now shows builds on a fallback body: never reached.)
+    extrude = MAPPERS["Extrude"]
+
+    def peek_and_build(feature, ctx):
+        seen.append(ctx.oracle is not None)
+        return extrude(feature, ctx)
+
+    MAPPERS["Extrude"] = peek_and_build
     try:
         out = tmp_path / "box.solidcraft"
         assert main(["convert", str(sample_f3d), "-o", str(out), "--report", str(rep)]) == 0
     finally:
-        del MAPPERS["SurfaceDeleteFace"]
+        MAPPERS["Extrude"] = extrude
     report = json.loads(rep.read_text())
     assert seen, "the mapper never ran, so nothing was checked"
     assert all(seen), "a mapper ran without the reference solid to ask"
@@ -343,22 +352,16 @@ def test_regressions_flag_exact_sliding_into_inferred():
     assert _regressions("x.f3d", was, now) == ["x.f3d: exact 8 -> 5 with inferred 0 -> 3"]
 
 
-def test_the_containment_survey_compares_every_reference_body(tools, tmp_path):
-    """`standing_for` surveys every reference body before refusing, and the message proves it.
+def test_caja_converts_to_the_same_thing_with_no_feature_left_to_the_survey(tools, tmp_path):
+    """What became of the survey's real case once lot 3 rebuilt what stood before it.
 
-    "Contains 0 of the 3 reference bodies" is a sentence only a completed survey can say: it is the
-    count of what every comparison showed, not of the first one. A survey that stopped early — on a
-    pairing whose comparison contradicts itself, say — would have one comparison to report, and if
-    one of the ones it never reached were the contained body, a sound answer would have become a
-    refusal.
-
-    This used to be asserted on `Extrude 1` at ordinal 36, whose pairing with `Bottom` really is
-    unreadable (5.032 mm³ of shared volume from one side and -1476.043 from the other, spec section
-    95). That feature no longer reaches the survey at all: since section 107 the features before it
-    are rebuilt and measured, and they spend the oracle's budget, so it now refuses for the budget
-    instead — the `F3D2SC_TRACE` lesson of section 97, that a result which needs measurement depends
-    on what was measured before it. The `Fillet` at ordinal 50 is what reaches the survey now, and
-    the invariant asserted here is the survey's completeness, which is what that test was for.
+    `standing_for` surveys every reference body before refusing ("contains 0 of the 3 reference
+    bodies" is a sentence only a completed survey can say). That was asserted here on the `Fillet`
+    at ordinal 50, and before it on `Extrude 1` at ordinal 36 (spec sections 95, 97, 107). Since lot
+    3 that fillet no longer reaches the survey: it builds on the body `Latch Socket Cut` (ordinal 37)
+    sends to the fallback, whose second tool cadmpeg 0.7.18 leaves unresolved. The survey's
+    completeness is pinned on synthetic bodies in `test_oracle` (`contains 0 of the 3`, `contains 3
+    of the 3`); what is pinned here is that the file still converts to the same thing.
     """
     f3d = _corpus_file("Caja parametrica v2.f3d")
     rep = tmp_path / "caja.report.json"
@@ -366,23 +369,9 @@ def test_the_containment_survey_compares_every_reference_body(tools, tmp_path):
     assert code == 0
     report = json.loads(rep.read_text())
     detail = next(f["detail"] for f in report["features"] if f["ordinal"] == 50)
-    assert "contains 0 of the 3 reference bodies" in detail, detail
-    # And what the declaration contributed, so a refusal never reads as the file saying nothing.
-    assert "the file declares Latch" in detail, detail
-    # And the file still converts to the same thing: this is about which refusal, not about geometry.
+    assert detail == "builds on a body that is already a fallback import"
     assert report["verification"]["ok"] is True
-    # 15 exact until the `Top` component's geometry was placed where the file has it: two of its
-    # extrudes were refused for overlapping a body already built, by 198000.000 mm³ and
-    # 141.362 mm³, and that overlap was an artefact of the whole component sitting at the origin
-    # on top of everything else (spec section 102).
-    #
-    # Then 17 until the edges a fillet used were read from the file instead of searched for. Both
-    # fillets here declare no output body of their own, so nothing mapped their body to a Fusion id
-    # and both were refused for "its body was not rebuilt natively" — with the body standing in the
-    # engine. With the orphan body found and the file's points carried into the `Top`'s placement,
-    # the two are `exact` and one chamfer behind them reaches the search and comes back `inferred`
-    # (spec section 107).
-    #
-    # Then 21 exact, 0 inferred and 14 failed on cadmpeg 0.6.11, which resolves both of this file's
-    # revolves and both of its chamfers' edge sets (spec section 136).
-    assert report["counts"] == {"exact": 21, "inferred": 0, "fallback": 2, "failed": 14, "skipped": 0}
+    # Lot 3: 35 exact, 1 inferred, 13 fallback; 41 / 1 / 3 since the opaque joints and positions
+    # condemn no body (4 failed: those four, which make none), every root under data cadmpeg 0.7.18
+    # leaves out.
+    assert report["counts"] == {"exact": 41, "inferred": 1, "fallback": 3, "failed": 4, "skipped": 0}

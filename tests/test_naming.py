@@ -19,26 +19,31 @@ CORPUS = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios"
 
 def _sketch_names(tools, design: Path) -> list[str]:
     with Engine(tools.solidcraft_cli, [design.parent]) as eng:
-        eng.call("open", {"path": str(design)})
+        eng.open(design)
         return [str(s.get("name")) for s in eng.call("inspect_design", {"measure": False})["sketches"]]
 
 
 def test_the_sketches_carry_the_names_the_file_gives(sample_f3d, tools, tmp_path):
-    """The sample's eight sketches are `Sketch 1` … `Sketch 8` **with the space**.
+    """The sample's eight sketches are `Sketch1` … `Sketch8`, the names Fusion stores.
 
-    The space is the whole test: the engine's own numbering writes `Sketch1`, so a run that lost the
-    file's names would pass a looser assertion on this file by coincidence.
+    IR 10 gave display names with a space (`Sketch 1`), which is what made this test tell the file's
+    names from the engine's own numbering. CADIR 11 gives the stored names, which here are the
+    engine's numbering too; the user's own names of `Caja parametrica v2` below are the case that
+    no numbering can pass by coincidence.
     """
     out = tmp_path / "box.solidcraft"
     assert main(["convert", str(sample_f3d), "-o", str(out)]) == 0
-    assert sorted(_sketch_names(tools, out)) == sorted(f"Sketch {n}" for n in range(1, 9))
+    names = _sketch_names(tools, out)
+    # The file's eight, and since lot 3 one more per extrude from a face (four of them): the engine
+    # draws that profile on a sketch of its own and numbers it after the file's.
+    assert sorted(names) == sorted(f"Sketch{n}" for n in range(1, 13))
 
 
 def test_a_repeated_name_is_numbered_rather_than_shared(tools, tmp_path):
-    """`Caja parametrica v2` names three sketches `Sketch 1` and two `Sketch 3`, one per
-    configuration, and the engine would take the repeat without complaint.
+    """`Caja parametrica v2` names two sketches `Base Profile` and two `Latch Frame Profile`, one per
+    component, and the engine would take the repeat without complaint.
 
-    It must not: `_engine_profiles` finds a sketch **by name**, so two sketches under one name would
+    It must not: `engine_profiles` finds a sketch **by name**, so two sketches under one name would
     have a later feature read the wrong one's regions. The repeats are numbered the way cadmpeg
     numbers a repeated body name, and every sketch in the design ends up with its own name.
     """
@@ -48,8 +53,10 @@ def test_a_repeated_name_is_numbered_rather_than_shared(tools, tmp_path):
     out = tmp_path / "caja.solidcraft"
     assert main(["convert", str(source), "-o", str(out)]) == 0
     names = _sketch_names(tools, out)
-    assert len(names) == len(set(names)) == 12
-    assert {"Sketch 1", "Sketch 1 (2)", "Sketch 1 (3)", "Sketch 3", "Sketch 3 (2)"} <= set(names)
+    # 12 of the file and, since lot 3, the engine's own sketch of its one extrude from a face.
+    assert len(names) == len(set(names)) == 13
+    repeated = {"Base Profile", "Base Profile (2)", "Latch Frame Profile", "Latch Frame Profile (2)"}
+    assert repeated <= set(names)
 
 
 # The two bodies of the corpus the file carries a name for, and what the designer wrote in them.

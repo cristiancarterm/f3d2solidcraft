@@ -37,7 +37,7 @@ from itertools import combinations
 from f3d2solidcraft.engine import CommandRefused, EngineError, rolled_back
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.components import placed_point
-from f3d2solidcraft.mappers.params import follows
+from f3d2solidcraft.mappers.params import follows, named_length
 from f3d2solidcraft.model import Feature
 from f3d2solidcraft.oracle import (
     OracleUnavailable,
@@ -83,9 +83,24 @@ def _body_for(feature: Feature, ctx: Context) -> str:
     raise Unsupported("its body was not rebuilt natively")
 
 
-def _apply(ctx: Context, feature: Feature, body: str, points: list) -> None:
+def _apply(ctx: Context, feature: Feature, body: str, points: list, flip: bool | None = None) -> None:
     op = feature.edge_op
     params = {"edges": list(points), "body": body}
+    if op.distance2 is not None:
+        first = named_length(ctx, op.value_param, op.value) or follows(
+            ctx, feature, "Distance", op.value, "mm"
+        )
+        second = named_length(ctx, op.distance2_param, op.distance2)
+        ctx.engine.execute(
+            "solid.chamfer",
+            {
+                **params,
+                "distance": first or f"{op.value} mm",
+                "distance2": second or f"{op.distance2} mm",
+                "flip": op.flip if flip is None else flip,
+            },
+        )
+        return
     if op.kind == "fillet":
         radius = follows(ctx, feature, "Radius", op.value, "mm") or f"{op.value} mm"
         ctx.engine.execute("solid.fillet", {**params, "radius": radius})
@@ -284,6 +299,11 @@ def _one_at_a_time(feature: Feature, ctx: Context, body: str) -> str:
             # inference below no longer has. A wall clock charged it before (spec section 130).
             if ctx.oracle is not None:
                 ctx.oracle.charge()
+    if placed == 0:
+        # Every point refused alone too is no evidence about the body: a round too big for the faces
+        # beside its edge is refused the same way on the right body (read on a private design, a
+        # point right on the edge Fusion rounded). The engine's own reason above is what is known.
+        return f"; the engine refuses each of the {len(points)} point(s) on its own as well"
     if placed == len(points):
         return (
             f"; the engine places each of the {len(points)} points the file names on its own and "
@@ -341,6 +361,8 @@ def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list
     op = feature.edge_op
     if op is None:
         raise Unsupported("the file does not give a single constant size for this feature")
+    if op.distance2 is not None:
+        return _two_distances(feature, ctx)
     read, refused = _declared(feature, ctx)
     if read is not None:
         return read
@@ -351,6 +373,92 @@ def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list
         return _inferred(feature, ctx)
     except Unsupported as exc:
         raise Unsupported(f"{exc}{because}", bodies=exc.bodies) from None
+
+
+def _two_distances(feature: Feature, ctx: Context) -> tuple[str, list[str]]:
+    """A chamfer with two distances, on the edges the file names, the face order measured per edge.
+
+    The distances and the edges are the file's, but which of an edge's two faces takes the first
+    distance is each kernel's own convention: Fusion's `flip` follows its edge orientation and
+    SolidCraft's "the face facing up most", so one `flip` does not say it for every edge. Measured on
+    a private design: of the four edges of a 5 and 10 mm chamfer, SolidCraft took two only unflipped
+    and two only flipped, and refused all four in one command either way.
+
+    So each edge is tried on its own in both orders, measured against the original and undone, and
+    keeps the first order that cuts nothing the original has. The edges are then built in one
+    command per order, and the whole is measured once more: it must cut nothing the original has
+    and take away material the original lacks. Not all of it: the original is the finished part,
+    and what later features take away is still on this body. `inferred`, never `exact`: the order is measured, not read.
+    """
+    op = feature.edge_op
+    oracle = ctx.oracle
+    if not op.edge_points:
+        raise Unsupported("a two-distance chamfer whose edges the file does not give a point for")
+    if oracle is None:
+        raise Unsupported(
+            "which face takes which distance of this chamfer is not in the file, and there is no "
+            "original to measure it against"
+        )
+    body = _body_for(feature, ctx)
+    points = [list(placed_point(ctx, point)) for point in op.edge_points]
+    if oracle.questions_left() < 2 * len(points) + 2:
+        raise Unsupported(out_of_budget(oracle))
+    try:
+        reference = oracle.standing_for(body, declared_reference(ctx.design, feature, oracle.bodies))
+        before = oracle.shortfall(body, reference)
+        orders: dict[bool, list[list[float]]] = {}
+        for number, point in enumerate(points):
+            readings = []
+            for flip in (op.flip, not op.flip):
+                reading = _flip_trial(ctx, feature, body, point, flip, reference)
+                readings.append(f"flip {flip}: {reading}")
+                if isinstance(reading, tuple) and reading[0] <= before[0] + noise(before[0]):
+                    orders.setdefault(flip, []).append(point)
+                    break
+            else:
+                raise Unsupported(
+                    f"neither face order fits edge {number} of this two-distance chamfer: "
+                    + "; ".join(str(r) for r in readings)
+                )
+        depth = ctx.engine.undo_depth()
+        for flip, edges in orders.items():
+            _apply(ctx, feature, body, edges, flip)
+        uncovered, leftover = oracle.shortfall(body, reference)
+    except OracleUnavailable as exc:
+        raise _unmeasurable(exc) from None
+    if uncovered > before[0] + noise(before[0]) or leftover >= before[1] - noise(before[1]):
+        with rolled_back(ctx.engine, depth):
+            pass
+        raise Unsupported(
+            f"each edge of this two-distance chamfer fits the original on its own, and together they "
+            f"leave {uncovered:.3f} mm³ uncovered and {leftover:.3f} mm³ extra"
+        )
+    split = ", ".join(f"{len(edges)} with flip {flip}" for flip, edges in orders.items())
+    measured = (
+        f"two-distance chamfer on {len(points)} edges read from the file, face order measured per "
+        f"edge against the original: {split}"
+    )
+    return "inferred", [measured]
+
+
+def _flip_trial(
+    ctx: Context, feature: Feature, body: str, point: list[float], flip: bool, reference: str
+) -> tuple[float, float] | str:
+    """One edge chamfered in one face order, measured against the original and undone.
+
+    The reading, or the engine's refusal as text. One unit of budget, charged here when the engine
+    refused and the oracle was asked nothing.
+    """
+    depth, asked = ctx.engine.undo_depth(), ctx.oracle.asked
+    try:
+        with rolled_back(ctx.engine, depth):
+            _apply(ctx, feature, body, [point], flip)
+            return ctx.oracle.shortfall(body, reference)
+    except CommandRefused as exc:
+        return f"refused ({exc})"
+    finally:
+        if ctx.oracle.asked == asked:
+            ctx.oracle.charge()
 
 
 def _inferred(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:

@@ -677,10 +677,7 @@ class Oracle:
         asked = [body, *self.bodies]
         started = time.monotonic()
         try:
-            out = self.engine.call(
-                "execute",
-                {"command": "inspect.interference", "params": {"bodies": asked}},
-            )
+            out = self.engine.query("inspect.interference", {"bodies": asked})
         except CommandRefused as exc:
             raise OracleUnavailable(f"inspect.interference refused for {body!r}: {exc.message}") from None
         finally:
@@ -838,16 +835,9 @@ class Oracle:
             raise OracleUnavailable(f"{reference!r} is not one of the reference bodies")
         started = time.monotonic()
         try:
-            answer = self.engine.call(
-                "execute",
-                {
-                    "command": "inspect.compare",
-                    "params": {
-                        "a": body,
-                        "b": reference,
-                        "max_regions": COMPARE_LISTED_REGIONS,
-                    },
-                },
+            answer = self.engine.query(
+                "inspect.compare",
+                {"a": body, "b": reference, "max_regions": COMPARE_LISTED_REGIONS},
             )
         except CommandRefused as exc:
             raise OracleUnavailable(f"comparing {body} with the original: {exc}") from None

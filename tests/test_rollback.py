@@ -22,7 +22,7 @@ TRIAL = "f3d2solidcraft trial"
 def test_the_undo_stack_caps_at_200_steps(tools):
     """The measurement the rest of this rests on, asked of the engine itself."""
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.call(
             "batch",
             {
@@ -52,7 +52,7 @@ def test_a_trial_is_undone_past_the_cap(tools):
     is already met, so the loop undoes nothing and the feature stays.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.call(
             "batch",
             {
@@ -97,7 +97,7 @@ def test_a_converted_design_keeps_none_of_the_oracle_s_trials(tools, tmp_path):
     report = tmp_path / "caja.report.json"
     assert main(["convert", str(source), "-o", str(out), "--report", str(report)]) == 0
     with Engine(tools.solidcraft_cli, [out.parent]) as eng:
-        eng.call("open", {"path": str(out)})
+        eng.open(out)
         timeline = eng.call("inspect_design", {"measure": False, "sketches": False})["timeline"]
     assert [f for f in timeline if TRIAL in str(f.get("name"))] == []
     assert json.loads(report.read_text())["verification"]["ok"] is True
