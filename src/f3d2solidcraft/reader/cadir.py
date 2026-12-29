@@ -332,6 +332,26 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
     )
 
 
+def _one_size(groups: list[dict]) -> dict | None:
+    """Edge groups that all carry the same size, as one group on all their edges, else None.
+
+    Fusion keeps a group per selection set even when every set has the same radius (measured on a
+    private design: two sets of two edges, both 2 mm), and one operation on all the edges is that
+    feature. Groups whose edges sit in different history states are not merged.
+    """
+    sizes = [{k: v for k, v in g.items() if k != "edges"} for g in groups]
+    edges = [_dict(g.get("edges")) for g in groups]
+    values = [_dict(e.get("value")) for e in edges]
+    if any(s != sizes[0] for s in sizes) or any(e.get("kind") != "historical" for e in edges):
+        return None
+    if len({v.get("state") for v in values}) != 1 or not all(
+        isinstance(v.get("edges"), list) for v in values
+    ):
+        return None
+    merged = {**values[0], "edges": [i for v in values for i in v["edges"]]}
+    return {**sizes[0], "edges": {"kind": "historical", "value": merged}}
+
+
 def _edge_op(
     defn: dict, points: dict[str, dict[str, tuple[float, float, float]]] | None = None
 ) -> EdgeOp | None:
@@ -340,9 +360,11 @@ def _edge_op(
     if kind not in ("fillet", "chamfer"):
         return None
     groups = defn.get("groups")
-    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
-        return None  # several groups means several sizes at once: not mapped in M1
-    group = groups[0]
+    if not isinstance(groups, list) or not groups or not all(isinstance(g, dict) for g in groups):
+        return None
+    group = groups[0] if len(groups) == 1 else _one_size(groups)
+    if group is None:
+        return None  # several groups of different sizes at once: not mapped
     spec = _dict(group.get("spec"))
     edges = _dict(group.get("edges"))
     count = None
