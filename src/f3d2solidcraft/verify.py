@@ -37,6 +37,9 @@ class Verification:
     #: still that design. A part placed N times whose bodies end up in a component placed once
     #: reads exactly the same to a measurement taken before, and the file holds N - 1 fewer copies.
     placements_lost: dict[str, int] = field(default_factory=dict)
+    #: Mesh bodies of the conversion (a Fusion mesh base feature), left out of the pairing: a STEP
+    #: export holds no mesh, so the original has nothing for them to match.
+    meshes: list[str] = field(default_factory=list)
     rebuild_error: str | None = None
     rebuild_parameter: str | None = None  # None: the rebuild check had nothing to exercise
     #: Why no comparison was made at all. Not the same as a comparison that found something
@@ -107,7 +110,8 @@ def compare(original: list[dict], converted: list[dict]) -> Verification:
             continue
         pool.remove(match)
         v.matched.append(BodyMatch(o["name"], match["name"], o["faces"] == match["faces"]))
-    v.extra = [c["name"] for c in pool]
+    v.meshes = [c["name"] for c in pool if c.get("measured_by") == "mesh"]
+    v.extra = [c["name"] for c in pool if c.get("measured_by") != "mesh"]
     return v
 
 

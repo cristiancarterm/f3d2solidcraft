@@ -265,6 +265,11 @@ def convert(
             verification.rebuild_error = rebuild_error
             verification.placements_lost = placements_lost
             verification.rebuild_parameter = rebuild_parameter
+            if verification.meshes:
+                fallback_warnings.append(
+                    f"{len(verification.meshes)} mesh body(ies) left out of the verification, as a STEP "
+                    f"export holds no mesh: {', '.join(verification.meshes)}"
+                )
             # Said out loud, because the verification passing while a body was never looked at is
             # exactly the thing a reader has to be able to tell apart (spec section 133).
             if verification.unmeasured_original or verification.unmeasured_converted:

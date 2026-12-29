@@ -250,3 +250,18 @@ def test_a_verification_that_could_not_be_made_is_not_a_verification_that_passed
     # And an empty verification with nothing wrong is still a pass, so `ok` did not simply become
     # false for every empty one.
     assert Verification().ok
+
+
+def test_a_mesh_body_is_left_out_of_the_comparison_and_named():
+    """A STEP export holds no mesh, so a mesh body the conversion inserts has nothing to match: it
+    is named apart, not counted `extra` (read on a private design with a mesh base feature)."""
+    solid = {
+        "name": "Body1",
+        "volume_mm3": 1000.0,
+        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]},
+        "faces": 6,
+    }
+    mesh = {**solid, "name": "Mesh1", "faces": 12, "measured_by": "mesh", "volume_mm3": 500.0}
+    verification = compare([solid], [solid, mesh])
+    assert verification.extra == [] and verification.meshes == ["Mesh1"]
+    assert verification.ok
