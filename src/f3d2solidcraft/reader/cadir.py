@@ -14,6 +14,8 @@ from f3d2solidcraft.model import (
     BoundaryUse,
     Combine,
     Component,
+    Draft,
+    DraftSet,
     EdgeOp,
     Extrude,
     FaceMotion,
@@ -456,6 +458,27 @@ def _surfaces(records: object) -> tuple[dict, ...]:
         {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in _dict(s).items()}
         for s in records or []
         if isinstance(s, dict)
+    )
+
+
+def _draft(defn: dict) -> Draft:
+    """A Draft as the file states it: its sets of faces with their angles, the pull and the neutral plane."""
+    neutral = _dict(defn.get("neutral"))
+    origin, normal = _vec3(neutral.get("origin")), _vec3(neutral.get("normal"))
+    return Draft(
+        sets=tuple(
+            DraftSet(
+                faces=tuple(str(f) for f in s.get("faces") or []),
+                face_surfaces=_surfaces(s.get("surfaces")),
+                face_bodies=tuple(str(b or "") for b in s.get("bodies") or []),
+                angle_form=str(s.get("angle_form") or "unknown"),
+                angle_rad=_number(s.get("angle")),
+                angle_param=_name(s.get("angle_parameter")),
+            )
+            for s in (_dict(x) for x in defn.get("sets") or [])
+        ),
+        pull=_vec3(defn.get("pull")),
+        neutral=(origin, normal) if origin and normal else None,
     )
 
 
@@ -1186,6 +1209,7 @@ def parse_records(data: dict) -> CadirParts:
                 ),
                 edge_op=_edge_op(defn, edge_points),
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
+                draft=_draft(defn) if kind == "draft" else None,
                 primitive=_dict(defn.get("solid")) if kind == "primitive" else None,
                 meshes=_meshes(defn) if kind == "mesh_base_feature" else (),
                 item=_item_of(f.get("id")),

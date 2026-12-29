@@ -1537,6 +1537,37 @@ def _split(v: dict, defined: dict[str, dict]) -> dict:
     }
 
 
+def _draft(v: dict, values: _Values, before: dict, defined: dict[str, dict]) -> dict:
+    """A Draft: each set's faces in its input state with one angle, the pull direction, the neutral plane.
+
+    The faces are read as an offset's are (`_surface_of`, `_body_of_face`), so the mapper finds them
+    on the rebuilt body; a set with another angle form (two sides) keeps that form and no angle.
+    """
+    sets = []
+    for s in _list(v.get("sets")):
+        s = _dict(s)
+        faces = _resolved(s.get("faces"), "face") or []
+        held = [f for f in faces if f in before["faces"]]
+        form, angle = _tagged(s.get("angle"))
+        sets.append(
+            {
+                "faces": faces,
+                "surfaces": [_surface_of(before, f) for f in held] if len(held) == len(faces) else [],
+                "bodies": [_body_of_face(before, f) for f in held] if len(held) == len(faces) else [],
+                "angle_form": form or "unknown",
+                "angle": values.number(angle) if form == "one" else None,
+                "angle_parameter": values.parameter(angle)[0] if form == "one" else None,
+            }
+        )
+    pull = _vec(_dict(v.get("pull")).get("resolved"))
+    return {
+        "definition": "draft",
+        "sets": sets,
+        "pull": list(pull) if pull else None,
+        "neutral": _construction_plane(v.get("neutral"), defined),
+    }
+
+
 # How far from a split's plane a point of a piece must lie to say which side the piece is on, in mm.
 _SIDE_DUST = 1e-4
 
@@ -1610,6 +1641,8 @@ def _definition(
         return _primitive(v, values)
     if kind == "split":
         return _split(v, defined)
+    if kind == "draft":
+        return _draft(v, values, before, defined)
     # CADIR 11's own opaque records: cadmpeg typed nothing, so no mapper can rebuild them.
     if kind in (None, "native", "unresolved"):
         return {"definition": "native", "kind": kind or "unknown"}

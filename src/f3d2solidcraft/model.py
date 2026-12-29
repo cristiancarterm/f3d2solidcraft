@@ -562,6 +562,28 @@ class Shell:
 
 
 @dataclass(frozen=True)
+class DraftSet:
+    """Faces a Draft tilts by one angle: each face's surface and body in the input state, as an
+    offset's (`FaceMotion.face_surfaces`), empty unless the state holds every face."""
+
+    faces: tuple[str, ...]
+    face_surfaces: tuple[dict, ...]
+    face_bodies: tuple[str, ...]
+    angle_form: str  # one: a single angle; any other form (two sides) is not read
+    angle_rad: float | None
+    angle_param: str | None = None
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A Draft by a neutral plane: its sets, the pull direction and the plane, as the file resolves them."""
+
+    sets: tuple[DraftSet, ...]
+    pull: Vec3 | None
+    neutral: tuple[Vec3, Vec3] | None  # a point on the neutral plane and its normal
+
+
+@dataclass(frozen=True)
 class Mesh:
     """A triangle mesh in the root's coordinates, millimetres: what a Fusion mesh base feature holds."""
 
@@ -605,6 +627,7 @@ class Feature:
     # "height": …, "angle": …}`. The size and nothing else — the definition says nowhere where the
     # solid stands, which is why `map_primitive` measures that off the original (spec section 85).
     shell: Shell | None = None
+    draft: Draft | None = None
     primitive: dict | None = None
     meshes: tuple[Mesh, ...] = ()  # a mesh base feature: the meshes it holds
     parameters: tuple[str, ...] = ()

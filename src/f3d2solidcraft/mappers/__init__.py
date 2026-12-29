@@ -147,6 +147,7 @@ JOIN_TOUCHING = "one_body"
 
 from f3d2solidcraft.mappers import bodies as _bodies  # noqa: F401  (registers "RemoveBody", "Split", "CopyPasteBodies")
 from f3d2solidcraft.mappers import combine as _combine  # noqa: F401  (registers "Combine")
+from f3d2solidcraft.mappers import draft as _draft  # noqa: F401  (registers "Draft")
 from f3d2solidcraft.mappers import edges as _edges  # noqa: F401  (registers "Fillet" and "Chamfer")
 from f3d2solidcraft.mappers import extrude as _extrude  # noqa: F401  (registers "Extrude")
 from f3d2solidcraft.mappers import faces as _faces  # noqa: F401  (registers "OffsetFaces")
