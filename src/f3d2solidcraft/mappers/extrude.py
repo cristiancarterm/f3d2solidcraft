@@ -1462,6 +1462,10 @@ def _join_misplaced(ctx: Context, target: str, reading: tuple[str, tuple[float, 
     covered, gained = before[0] - after[0], after[1] - before[1]
     if covered > noise(whole):
         return None
+    if gained <= noise(whole):
+        # It added nothing at all: its region already lay inside the body (read on a private
+        # design, 0.000 covered and 0.000 gained), so it put no material anywhere to judge.
+        return None
     return (
         f"this join covers {covered:.3f} mm³ more of the original — none of it — while adding "
         f"{gained:.3f} mm³ the original lacks, so the profile index is not the region Fusion used"
