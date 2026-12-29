@@ -404,7 +404,7 @@ def segment_distance(pt: Point2, a: Point2, b: Point2) -> float:
     return math.hypot(pt[0] - a[0] - t * dx, pt[1] - a[1] - t * dy)
 
 
-def _to_ring(pt: Point2, ring: list[Point2]) -> float:
+def distance_to_ring(pt: Point2, ring: list[Point2]) -> float:
     """The distance from a point to the nearest edge of a closed polygon."""
     return min(segment_distance(pt, a, b) for a, b in zip(ring, ring[1:] + ring[:1]))
 
@@ -442,7 +442,7 @@ def interior_point(
     for pt in [*candidates, *_inside_the_edges(target)]:
         if not point_in_polygon(pt, target) or any(point_in_polygon(pt, e) for e in excluded):
             continue
-        if clearance > 0.0 and min(_to_ring(pt, ring) for ring in [target, *excluded]) < clearance:
+        if clearance > 0.0 and min(distance_to_ring(pt, ring) for ring in [target, *excluded]) < clearance:
             continue
         score = (sum(point_in_polygon(pt, o) for o in others), math.dist(pt, (cx, cy)), pt)
         if best is None or score[:2] < best[:2]:

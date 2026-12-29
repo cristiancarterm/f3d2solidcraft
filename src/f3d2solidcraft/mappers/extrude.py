@@ -11,7 +11,10 @@ from f3d2solidcraft.geometry import (
     UnsupportedGeometry,
     boundary_polygon,
     direct_children,
+    distance_to_ring,
+    entity_points,
     interior_point,
+    point_in_polygon,
     polygon_area,
     polygon_centroid,
     profile_area,
@@ -153,6 +156,8 @@ PROFILE_TOLERANCE = 0.01
 # the file's boundary has and still be taken for it. Two regions with the same curves sit apart by
 # about their size; the polygon a boundary is drawn as moves its centre by well under 1 %.
 CENTRE_TOLERANCE = 0.05
+# How near a ring's polygon a point of a curve counts as on it, in mm.
+RING_ON = 1e-6
 
 # What a trial reports: (original not covered, material the original lacks), or None when that
 # candidate could not be read at all — the engine would not build it, or nobody could measure it.
@@ -700,7 +705,9 @@ def _by_entities(ctx: Context, ex, profiles: list[dict]) -> list[int] | None:
 
     CADIR 11 lists, for each region an extrude picks, the entities of its outer ring and of its
     holes. A region is the file's own when exactly one engine region has those curves and those
-    holes. A fragment of an entity names part of a curve, which a curve id cannot check: None.
+    holes. When none has them, another curve of the sketch splits it, and the region is the engine
+    regions inside its ring and outside its holes, if their areas add up to the ring's. A fragment
+    of an entity names part of a curve, which a curve id cannot check: None.
     """
     rings = [ring for pick in ex.region_picks for ring in (pick.outer, *pick.holes)]
     if not ex.region_picks or any(use.fragment_index is not None for ring in rings for use in ring):
@@ -720,10 +727,73 @@ def _by_entities(ctx: Context, ex, profiles: list[dict]) -> list[int] | None:
         if outer is None or None in holes:
             return None
         matches = [i for i, region in enumerate(built) if region == (outer, frozenset(holes))]
-        if len(matches) != 1 or matches[0] in picks:
+        if not matches:
+            matches = _split_by_others(ctx, ex, pick, profiles) or []
+        elif len(matches) > 1:
             return None
-        picks.append(matches[0])
+        if not matches or set(matches) & set(picks):
+            return None
+        picks.extend(matches)
     return picks
+
+
+def _ring(sketch, ring) -> list[tuple[float, float]]:
+    """A ring of whole entities as one closed polygon, each entity turned to start where the last
+    one ended, whatever order or sense the file lists them in."""
+    by_id = {e.id: e for e in sketch.entities}
+    pieces = [entity_points(by_id[use.entity]) for use in ring]
+    polygon = list(pieces[0])
+    rest = pieces[1:]
+    while rest:
+        end = polygon[-1]
+        nearest = min(rest, key=lambda q: min(math.dist(end, q[0]), math.dist(end, q[-1])))
+        rest.remove(nearest)
+        polygon += nearest if math.dist(end, nearest[0]) <= math.dist(end, nearest[-1]) else nearest[::-1]
+    return polygon
+
+
+def _split_by_others(ctx: Context, ex, pick, profiles: list[dict]) -> list[int] | None:
+    """The engine regions that make up a picked ring another curve of the sketch splits, or None.
+
+    Read on a private design: a rectangle drawn across a pocket's rounded square splits it in two,
+    the file names the square, and Fusion's state after the cut has the whole pocket. The regions
+    are those whose centre lies inside the ring and outside its holes and every curve of which
+    reaches inside the ring or onto it (a band around the ring has its centre inside it too), taken
+    only when their areas add up to the ring's less its holes.
+    """
+    sketch = ctx.design.sketches.get(ex.sketch)
+    if sketch is None or any(use.entity not in {e.id for e in sketch.entities} for use in pick.outer):
+        return None
+    try:
+        outer = _ring(sketch, pick.outer)
+        holes = [_ring(sketch, hole) for hole in pick.holes]
+    except UnsupportedGeometry:
+        return None
+    described = polygon_area(outer) - sum(polygon_area(h) for h in holes)
+    by_id = {e.id: e for e in sketch.entities}
+    drawn = {
+        curve: entity_points(by_id[entity])
+        for entity, curves in ctx.curve_ids.items()
+        if entity in by_id
+        for curve in curves
+    }
+
+    def reaches(curve: str) -> bool:
+        points = drawn.get(curve)
+        return points is not None and any(
+            point_in_polygon(q, outer) or distance_to_ring(q, outer) <= RING_ON for q in points
+        )
+
+    inside = [
+        i
+        for i, p in enumerate(profiles)
+        if isinstance(p.get("centroid_sketch"), list)
+        and point_in_polygon(tuple(p["centroid_sketch"][:2]), outer)
+        and not any(point_in_polygon(tuple(p["centroid_sketch"][:2]), h) for h in holes)
+        and all(reaches(c) for c in p.get("curves") or ())
+    ]
+    area = sum(float(profiles[i].get("area_mm2") or 0.0) for i in inside)
+    return inside if inside and math.isclose(area, described, rel_tol=PROFILE_TOLERANCE) else None
 
 
 def declared_regions(
