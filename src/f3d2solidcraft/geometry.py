@@ -28,6 +28,27 @@ def _uv(p: dict) -> Point2:
     return (float(p["u"]), float(p["v"]))
 
 
+def ellipse_at(geometry: dict, t: float) -> Point2:
+    """A sketch ellipse at its own parameter t: center + a cos t M + b sin t N, M its unit major
+    direction and N that turned a quarter turn counterclockwise (CADIR 11 spec section 4.2)."""
+    cx, cy = _uv(geometry["center"])
+    mx, my = (float(c) for c in geometry["major"])
+    a, b = (float(r) for r in geometry["radii"])
+    return (
+        cx + a * math.cos(t) * mx - b * math.sin(t) * my,
+        cy + a * math.cos(t) * my + b * math.sin(t) * mx,
+    )
+
+
+def ellipse_range(geometry: dict) -> tuple[float, float, bool]:
+    """The parameter range a sketch ellipse spans, counterclockwise, and whether it is the whole curve."""
+    bounds = geometry.get("range")
+    if not bounds:
+        return 0.0, 2 * math.pi, True
+    t0, t1 = float(bounds[0]), float(bounds[1])
+    return t0, (t1 if t1 > t0 else t1 + 2 * math.pi), False
+
+
 def entity_points(entity: SketchEntity, reversed: bool = False, segments: int = 48) -> list[Point2]:
     g = entity.geometry
     if entity.kind == "line":
@@ -54,6 +75,10 @@ def entity_points(entity: SketchEntity, reversed: bool = False, segments: int = 
         ]
     elif entity.kind == "nurbs":
         pts = nurbs_points(*nurbs_curve(g), segments=segments)
+    elif entity.kind == "ellipse":
+        t0, t1, whole = ellipse_range(g)
+        count = segments if whole else segments + 1
+        pts = [ellipse_at(g, t0 + (t1 - t0) * i / segments) for i in range(count)]
     else:
         raise UnsupportedGeometry(f"sketch entity kind {entity.kind}")
     return pts[::-1] if reversed else pts
@@ -115,6 +140,9 @@ def segment_points(
             )
             for i in range(segments + 1)
         ]
+    elif entity.kind == "ellipse":
+        # The ellipse's own angle parameter, as its carrier defines it (CADIR 11 section 4.2).
+        pts = [ellipse_at(g, start + (end - start) * i / segments) for i in range(segments + 1)]
     else:
         raise UnsupportedGeometry(
             f"a parameter range on a sketch entity of kind {entity.kind}: what its parameter "
