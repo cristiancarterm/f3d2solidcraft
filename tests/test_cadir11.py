@@ -1313,3 +1313,34 @@ def test_a_projected_curve_is_read_as_derived_with_its_solved_geometry():
     by_id = {e.id: e for e in sketch.entities}
     assert by_id[eid("c9:0")].derived and by_id[eid("c9:0")].kind == "line"
     assert not by_id[eid("c1:0")].derived
+
+
+def test_a_symmetric_extent_per_side_is_two_sides_on_one_parameter():
+    span = {"kind": "symmetric", "value": {"amount": param(7), "measure": "per_side"}}
+    doc = document([feature(EXTRUDE_F, "Extrude1", "extrude", extrude([], span=span))])
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.extent_kind, ex.termination, ex.length_mm, ex.distance_param) == (
+        "two_sided",
+        "blind",
+        12.5,
+        "d7",
+    )
+    assert (ex.second_termination, ex.second_length_mm, ex.second_distance_param) == ("blind", 12.5, "d7")
+    span["value"]["measure"] = "total"
+    assert parse_cadir(doc).features[0].extrude.extent_kind == "symmetric measured total"
+
+
+def test_a_side_to_a_face_reads_the_plane_its_pick_is_witnessed_on():
+    plane = {"kind": "plane", "origin": {"x": 0, "y": 6, "z": 0}, "normal": {"x": 0, "y": 1, "z": 0}}
+    pick = {"target": {"kind": "native", "value": {}}, "witness": {"curves": [], "surface": plane}}
+    face = {"kind": "to_geometry", "value": {"target": {"picks": {"kind": "named", "value": [pick]}}}}
+    span = {"kind": "between", "start": {"kind": "amount", "value": param(7)}, "end": face}
+    doc = document([feature(EXTRUDE_F, "Extrude1", "extrude", extrude([], span=span))])
+    ex = parse_cadir(doc).features[0].extrude
+    assert (ex.termination, ex.to_face_plane, ex.second_to_face_plane) == (
+        "to_face",
+        ((0, 6, 0), (0, 1, 0)),
+        None,
+    )
+    span["start"], span["end"] = face, {"kind": "amount", "value": param(7)}
+    assert parse_cadir(doc).features[0].extrude.second_to_face_plane == ((0, 6, 0), (0, 1, 0))

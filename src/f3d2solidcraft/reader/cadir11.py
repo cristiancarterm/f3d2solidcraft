@@ -682,10 +682,23 @@ def _limit(limit: object, values: _Values) -> dict:
     if kind == "through_all":
         return {"kind": "through_all"}
     if kind == "to_geometry":
-        # The target face is named by a selection with a surface witness, and not by the edges that
-        # bound it in a history state, which is what the to-face path reads: no points are given.
-        return {"kind": "to_face"}
+        # The target face is named by a selection whose pick carries a surface witness: its plane is
+        # what the extrude stops at (the history-state edges IR 10 gave are not in CADIR 11).
+        plane = _witness_plane(_dict(value).get("target"))
+        return {"kind": "to_face", "plane": plane} if plane is not None else {"kind": "to_face"}
     return {"kind": kind or "unknown"}
+
+
+def _witness_plane(selection: object) -> dict | None:
+    """The plane the one pick of a selection is witnessed on, or None for anything else."""
+    how, picks = _tagged(_dict(selection).get("picks"))
+    if how != "named" or len(_list(picks)) != 1:
+        return None
+    surface = _dict(_dict(_dict(_list(picks)[0]).get("witness")).get("surface"))
+    origin, normal = _vec(surface.get("origin")), _vec(surface.get("normal"))
+    if surface.get("kind") != "plane" or origin is None or normal is None:
+        return None
+    return {"origin": list(origin), "normal": list(normal)}
 
 
 def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict) -> dict:
@@ -699,8 +712,15 @@ def _extrude(v: dict, values: _Values, entities: dict, loops: dict, before: dict
             "first": {"termination": _limit(sv.get("end"), values)},
             "second": {"termination": _limit(sv.get("start"), values)},
         }
+    elif span == "symmetric" and sv.get("measure") == "per_side":
+        # The same amount on each side of the plane: two sides that follow one parameter. Measured in
+        # total, the amount would be both sides together, which no file has shown yet.
+        side = {"termination": _limit({"kind": "amount", "value": sv.get("amount")}, values)}
+        extent = {"kind": "two_sided", "first": side, "second": dict(side)}
     else:
-        extent = {"kind": span or "unknown"}
+        extent = {
+            "kind": f"{span} measured {sv.get('measure')}" if span == "symmetric" else span or "unknown"
+        }
     direction, dv = _tagged(v.get("direction"))
     reversed_ = direction == "profile_normal" and values.flag(_dict(dv).get("reversed")) is True
     op = _operation(v.get("output"))

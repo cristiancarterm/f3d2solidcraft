@@ -149,6 +149,10 @@ class Extrude:
     # to recover the face's plane. Empty when the face is not historical or has no bounding edge
     # with geometry (spec section 150).
     to_face_points: tuple[Vec3, ...] = ()
+    # CADIR 11 names that face by a pick witnessed on its surface: the plane (point, normal) each
+    # side stops at, when it is one.
+    to_face_plane: tuple[Vec3, Vec3] | None = None
+    second_to_face_plane: tuple[Vec3, Vec3] | None = None
     distance_param: str | None = None  # Fusion parameter name driving the distance
     # A two-sided extent's second side, the one against the direction: where it stops, how far, and
     # the parameter that drives it. `none` for a one-sided extent.

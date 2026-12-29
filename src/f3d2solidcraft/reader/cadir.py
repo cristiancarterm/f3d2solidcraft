@@ -573,6 +573,15 @@ def _region_picks(value: object) -> tuple[RegionPick, ...]:
     return tuple(picks)
 
 
+def _face_plane(side: dict) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    """The plane a `to_face` side stops at, as its point and normal, when the file gives one."""
+    plane = side.get("plane") if side.get("kind") == "to_face" else None
+    origin, normal = (
+        (_vec3(plane.get("origin")), _vec3(plane.get("normal"))) if isinstance(plane, dict) else (None, None)
+    )
+    return (origin, normal) if origin and normal else None
+
+
 def _extrude(
     defn: dict,
     groups: dict[str, dict],
@@ -631,6 +640,8 @@ def _extrude(
         start_offset_param=start.get("parameter") if isinstance(start.get("parameter"), str) else None,
         start_offset_negated=bool(start.get("negated")),
         to_face_points=to_face,
+        to_face_plane=_face_plane(termination),
+        second_to_face_plane=_face_plane(second),
         regions=_regions(value),
         trimmed_regions=len(trimmed),
         trimmed_boundaries=tuple(_boundary(r) for r in trimmed),

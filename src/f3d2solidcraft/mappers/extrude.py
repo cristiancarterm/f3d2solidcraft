@@ -41,8 +41,11 @@ _TERMINATIONS = ("blind", "through_all", "to_face")
 TO_FACE_DUST = 1e-5
 
 
-def _to_face_distance(ctx: Context, feature: Feature) -> float:
-    """How far a `to_face` extrude goes, read off the plane of the face it stops at.
+def _to_face_distance(ctx: Context, feature: Feature, second: bool = False) -> float:
+    """How far a `to_face` side goes, read off the plane of the face it stops at.
+
+    CADIR 11 gives that plane outright, witnessed on the face's surface (`_to_plane`); IR 10 gave the
+    points below, and `second` (the side against the direction) only has the former.
 
     The face is named through the kernel history, and that state's `edge_geometry` gives a point
     inside every edge bounding it (`Extrude.to_face_points`). Measured on `corpus-06
@@ -55,8 +58,11 @@ def _to_face_distance(ctx: Context, feature: Feature) -> float:
     file does not give; anything short of the above is refused rather than approximated.
     """
     ex = feature.extrude
+    plane = ex.second_to_face_plane if second else ex.to_face_plane
+    if plane is not None:
+        return _to_plane(ctx, feature, plane, second)
     points = ex.to_face_points
-    if len(points) < 3:
+    if second or len(points) < 3:
         raise Unsupported("extrude termination to_face: the file gives no geometry for the face it stops at")
     frame = ctx.design.sketches[ex.sketch].frame
     if frame is None:
@@ -89,6 +95,31 @@ def _to_face_distance(ctx: Context, feature: Feature) -> float:
             f"normal, which is not the side the file extrudes toward"
         )
     return abs(distance)
+
+
+def _to_plane(ctx: Context, feature: Feature, plane, second: bool) -> float:
+    """How far a side runs to a plane parallel to its sketch, on the side it runs toward, or refuse.
+
+    The plane is anywhere along its normal, so its distance is its point's along the sketch normal.
+    A side runs along the extrude's direction (the first) or against it (the second), and a plane on
+    the other side is not where the file's extrude goes: refused, as is a plane at an angle, which
+    would need a point on the face the file does not give.
+    """
+    ex = feature.extrude
+    frame = ctx.design.sketches[ex.sketch].frame if ex.sketch in ctx.design.sketches else None
+    if frame is None:
+        raise Unsupported("extrude termination to_face: the file resolves no plane for its sketch")
+    normal, face_normal = (tuple(c / math.hypot(*v) for c in v) for v in (frame.normal, plane[1]))
+    if abs(abs(sum(a * b for a, b in zip(normal, face_normal))) - 1.0) > TO_FACE_DUST:
+        raise Unsupported("extrude termination to_face: the face it stops at is not parallel to its sketch")
+    along = sum((plane[0][i] - frame.origin[i]) * normal[i] for i in range(3))
+    toward = (-1.0 if ex.reversed else 1.0) * (-1.0 if second else 1.0)
+    if along * toward <= TO_FACE_DUST:
+        raise Unsupported(
+            f"extrude termination to_face: the face it stops at is {along:.4g} mm along the sketch "
+            f"normal, which is not the side the file extrudes toward"
+        )
+    return abs(along)
 
 
 def _t(a, b, p) -> float:
@@ -188,7 +219,7 @@ def _distance(ctx: Context, length_mm: float | None, name: str | None) -> tuple[
 def _two_sides(ex) -> None:
     """Refuse a two-sided extent this mapper cannot state: each side a length or through all."""
     sides = (ex.termination, ex.second_termination)
-    if any(s not in ("blind", "through_all") for s in sides):
+    if any(s not in ("blind", "through_all", "to_face") for s in sides):
         raise Unsupported(f"two-sided extrude terminations {sides[0]} and {sides[1]}")
     if (ex.termination == "blind" and ex.length_mm is None) or (
         ex.second_termination == "blind" and ex.second_length_mm is None
@@ -243,13 +274,15 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """
     if feature.extrude.termination == "through_all" and feature.extrude.extent_kind == "one_sided":
         return {"through_all": True}, []
-    if feature.extrude.termination == "to_face":
-        distance = _to_face_distance(ctx, feature)
-        return {"distance": f"{distance:.10g} mm"}, [
-            f"to_face read as the plane its bounding edges share, {distance:.6g} mm along the sketch normal"
-        ]
     ex = feature.extrude
-    distance, warnings = _distance(ctx, ex.length_mm, ex.distance_param)
+    if ex.termination == "to_face":
+        reach = _to_face_distance(ctx, feature)
+        distance = f"{reach:.10g} mm"
+        warnings = [
+            f"to_face read as the plane of the face it stops at, {reach:.6g} mm along the sketch normal"
+        ]
+    else:
+        distance, warnings = _distance(ctx, ex.length_mm, ex.distance_param)
     extent = {"distance": distance}
     if ex.extent_kind == "two_sided":
         # `distance` is the side along `direction` and `distance2` the other one, measured on
@@ -259,6 +292,12 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
             extent = {"through_all": True}
         if ex.second_termination == "through_all":
             extent["through_all2"] = True
+        elif ex.second_termination == "to_face":
+            reach = _to_face_distance(ctx, feature, second=True)
+            extent["distance2"] = f"{reach:.10g} mm"
+            warnings.append(
+                f"second side to_face read as the plane of the face it stops at, {reach:.6g} mm against the direction"
+            )
         else:
             extent["distance2"], more = _distance(ctx, ex.second_length_mm, ex.second_distance_param)
             warnings += more
@@ -1481,11 +1520,11 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         )
     if ex.termination not in _TERMINATIONS:
         raise Unsupported(f"extrude termination {ex.termination}")
-    if ex.termination == "to_face":
+    if "to_face" in (ex.termination, ex.second_termination):
         # Read here, with the other termination checks and before the profile, for the same reason
         # they are: a `to_face` whose face the file gives no plane for is out of reach whatever its
         # profile turns out to be (spec sections 104 and 150).
-        _to_face_distance(ctx, feature)
+        _reach(ctx, feature)
     if ex.termination == "blind" and ex.length_mm is None:
         raise Unsupported("the file gives this extrude a blind extent and no length to build it to")
     if ex.sheet:
