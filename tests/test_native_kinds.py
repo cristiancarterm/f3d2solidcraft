@@ -79,7 +79,8 @@ def test_each_opaque_feature_is_listed_with_the_kind_cadmpeg_typed_and_its_paylo
         (2, "Shell1", "Shell", "shell", ["removed", "thickness"]),
         (3, "Twist1", "Twist", "twist", ["a", "b"]),
     ]
-    assert rows[1]["reader"] == "shell"
+    # Which side each gap is on: cadmpeg's opaque record, an operand, a kind the reader skips.
+    assert [r["reader"] for r in rows] == ["native", "shell: removed faces native", "untranslated"]
 
 
 def test_a_file_cadmpeg_cannot_read_is_an_error_entry_not_a_stop(survey, tmp_path):

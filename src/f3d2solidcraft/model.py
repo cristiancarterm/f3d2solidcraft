@@ -304,7 +304,13 @@ class BodyOp:
     operand_bodies: int  # how many ids it lists under that kind
     mode: str = ""  # a delete's mode, e.g. delete_selected
     tool_kind: str = ""  # a split's tool: plane | faces | …
-    tool_plane: str = ""  # the plane feature id, when the tool is a plane
+    # A split's target bodies, where the file resolves them (CADIR 11).
+    targets: tuple[str, ...] = ()
+    # The plane a split cuts along, as a point on it and its normal, when its tool is a plane.
+    tool_frame: tuple[Vec3, Vec3] | None = None
+    # The bodies a split leaves, each with a point of it off the plane (None where none was read):
+    # which of the pieces the engine makes each of the file's body ids names.
+    pieces: tuple[tuple[str, Vec3 | None], ...] = ()
 
 
 @dataclass(frozen=True)

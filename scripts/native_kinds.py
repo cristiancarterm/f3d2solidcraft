@@ -3,15 +3,16 @@
     python scripts/native_kinds.py FOLDER [--dumps DIR]
 
 For every `.f3d` and `.f3z` under FOLDER: cadmpeg dumps the design (CADIR 11), the reader translates
-it, and every feature it leaves `native` (or a shell whose removed faces it leaves `native`) is listed
-with the operation kind cadmpeg gave and the keys of that operation's payload. JSON on stdout, one
-entry per design:
+it, and every feature it leaves opaque is listed with the operation kind cadmpeg gave and the keys of
+that operation's payload. JSON on stdout, one entry per design:
 
     {"<file>": [{"ordinal", "name", "tag", "reader", "cadmpeg_kind", "payload_keys"}, ...]}
     {"<file>": {"error": "<why the design could not be read>"}}
 
-A `cadmpeg_kind` of `native` or `unresolved` is cadmpeg's own opaque record; any other kind is an
-operation cadmpeg typed and the reader does not translate yet. Rerun at each cadmpeg release.
+`reader` says which side the gap is on: `native` is cadmpeg's own opaque record (`native` or
+`unresolved`), a decoder gap; `untranslated` is an operation cadmpeg typed and the reader does not
+translate yet; `shell: removed faces native` is a shell whose removed faces the reader leaves
+opaque. Rerun at each cadmpeg release.
 cadmpeg is found as the converter finds it (`F3D2SC_CADMPEG`, then `PATH`). Run it in the bench:
 
     F3D2SC_FIXTURES=<folder> F3D2SC_OUT=<scratch> docker/run.sh \\
@@ -48,11 +49,16 @@ def opaque_features(doc: dict) -> list[dict]:
     rows = []
     for record in translate(doc)["model"]["features"]:
         definition = record["definition"]
-        opaque = definition.get("definition") == "native" or (
+        if definition.get("definition") == "native":
+            reader = "native"
+        elif definition.get("untranslated"):
+            reader = "untranslated"
+        elif (
             definition.get("definition") == "shell"
             and definition.get("removed_faces", {}).get("kind") == "native"
-        )
-        if not opaque:
+        ):
+            reader = "shell: removed faces native"
+        else:
             continue
         operation = raw[record["id"]].get("definition", {}).get("operation")
         kind, payload = _tagged(operation)
@@ -61,7 +67,7 @@ def opaque_features(doc: dict) -> list[dict]:
                 "ordinal": record["ordinal"],
                 "name": record.get("name"),
                 "tag": record.get("source_tag"),
-                "reader": definition.get("kind") or definition.get("definition"),
+                "reader": reader,
                 "cadmpeg_kind": kind,
                 "payload_keys": sorted(payload) if isinstance(payload, dict) else [],
             }

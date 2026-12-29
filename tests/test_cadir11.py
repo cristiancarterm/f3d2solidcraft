@@ -1558,3 +1558,17 @@ def test_an_edge_split_in_the_input_state_is_every_piece_of_it():
     op = parse_cadir(doc).features[1].edge_op
     assert op.edge_count == 3
     assert sorted(op.edge_points) == sorted([(5.0, 0.0, 3.0), (10.0, 5.0, 3.0), (5.0, 10.0, 3.0)])
+
+
+def test_a_kind_cadmpeg_typed_and_the_reader_does_not_translate_keeps_cadmpeg_s_kind():
+    # So the report says "no mapper for Sweep (cadmpeg decoded it as sweep)": a mapper to write, not
+    # the decoder's opaque record, which stays `native`.
+    typed, opaque = parse_cadir(
+        document(
+            [
+                feature(fid("Sweep", 1, 70), "Sweep1", "sweep", {"path": {}}),
+                feature(fid("Revolve", 1, 71), "Revolve1", "unresolved", {"family": "revolve"}),
+            ]
+        )
+    ).features
+    assert (typed.definition_kind, opaque.definition_kind) == ("sweep", "native")

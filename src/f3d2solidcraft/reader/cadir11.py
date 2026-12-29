@@ -1474,6 +1474,97 @@ def _delete_bodies(v: dict) -> dict:
     return {"definition": "delete_body", "bodies": operand, "mode": retain or ""}
 
 
+# The origin planes a construction can pick (`principal` targets), as the point and normal Fusion
+# gives them: XY's normal is +z, XZ's +y, YZ's +x (the frames the file resolves for its own draft
+# neutral planes on the origin planes say the same).
+_PRINCIPAL_PLANES = {
+    "xy_plane": ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    "xz_plane": ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+    "yz_plane": ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+}
+
+
+def _construction_plane(construction: object, defined: dict[str, dict]) -> dict | None:
+    """The plane a construction input stands for, as `{origin, normal}`, or None.
+
+    Where the file resolves the construction it gives the plane itself; otherwise a single input
+    coincident with a datum plane feature (its frame, as that feature was read) or an origin plane.
+    """
+    c = _dict(construction)
+    resolved = _dict(c.get("resolved"))
+    origin, normal = _vec(resolved.get("origin")), _vec(resolved.get("normal"))
+    if origin is not None and normal is not None:
+        return {"origin": list(origin), "normal": list(normal)}
+    inputs = _list(c.get("inputs"))
+    if len(inputs) != 1 or _tagged(_dict(_dict(inputs[0]).get("role")).get("relation"))[0] != "coincident":
+        return None
+    kind, reference = _tagged(_dict(inputs[0]).get("reference"))
+    how, picks = _tagged(_dict(reference).get("picks"))
+    if kind != "picks" or how != "named" or len(_list(picks)) != 1:
+        return None
+    target, tv = _tagged(_dict(_list(picks)[0]).get("target"))
+    if target == "datum":
+        frame = _dict(_dict(defined.get(_dict(tv).get("feature"))).get("frame"))
+        origin, normal = _vec(frame.get("origin")), _vec(frame.get("normal"))
+        return {"origin": list(origin), "normal": list(normal)} if origin and normal else None
+    if target == "principal" and _dict(tv).get("entity") in _PRINCIPAL_PLANES:
+        origin, normal = _PRINCIPAL_PLANES[_dict(tv)["entity"]]
+        return {"origin": list(origin), "normal": list(normal)}
+    return None
+
+
+def _split(v: dict, defined: dict[str, dict]) -> dict:
+    """A Split Body: its target bodies and its tool, in the shape `_body_op` reads.
+
+    A tool that is a plane is kept as the plane itself (`frame`), resolved from the construction it
+    names; the pieces it leaves are added once the state after the split is known (`_split_pieces`).
+    """
+    mode, mv = _tagged(v.get("mode"))
+    mv = _dict(mv)
+    bodies = _resolved(mv.get("targets"), "body")
+    tools = _dict(mv.get("tools"))
+    tool_kind = tools.get("kind") if mode == "by_tools" else mode
+    tool: dict = {"kind": tool_kind or "unknown", "value": {}}
+    if tool_kind == "plane":
+        tool["value"] = {"frame": _construction_plane(tools, defined)}
+    extend = _dict(_dict(v.get("source_settings")).get("f3d:extend_splitting_tool")).get("value")
+    return {
+        "definition": "split_body",
+        "targets": {"kind": "resolved", "value": {"bodies": bodies}} if bodies else {"kind": "native"},
+        "tool": tool,
+        "extend": _tagged(extend)[1] if _tagged(extend)[0] == "literal" else None,
+        "kept": _tagged(mv.get("kept"))[0] or "",
+    }
+
+
+# How far from a split's plane a point of a piece must lie to say which side the piece is on, in mm.
+_SIDE_DUST = 1e-4
+
+
+def _split_pieces(definition: dict, outputs: list[str], after: dict) -> list[dict]:
+    """Each body a split by a plane leaves, with a point of it off the plane: what names its piece."""
+    frame = _dict(_dict(_dict(definition.get("tool")).get("value")).get("frame"))
+    origin, normal = frame.get("origin"), frame.get("normal")
+    if not origin or not normal:
+        return []
+    pieces = []
+    for body in outputs:
+        point = None
+        for face in after["faces"]:
+            if _body_of_face(after, face) != body:
+                continue
+            for edge in _face_edges(after, face):
+                q = _edge_interior(after, edge)
+                q = (q["x"], q["y"], q["z"]) if q else None
+                if q and abs(sum((a - o) * n for a, o, n in zip(q, origin, normal))) > _SIDE_DUST:
+                    point = list(q)
+                    break
+            if point is not None:
+                break
+        pieces.append({"body": body, "point": point})
+    return pieces
+
+
 def _definition(
     fid: str,
     f: dict,
@@ -1483,6 +1574,7 @@ def _definition(
     topologies: dict,
     before: dict,
     meshes: dict,
+    defined: dict[str, dict],
 ) -> dict:
     kind, value = _tagged(_dict(f.get("definition")).get("operation"))
     v = _dict(value)
@@ -1516,10 +1608,14 @@ def _definition(
         return _delete_bodies(v)
     if kind == "primitive":
         return _primitive(v, values)
-    # Every other operation, CADIR 11's `native` and `unresolved` included: not translated, so the
-    # parser sees an opaque definition and the conversion reports the feature (see the lot report for
-    # the kinds and their spec sections).
-    return {"definition": "native", "kind": kind or "unknown"}
+    if kind == "split":
+        return _split(v, defined)
+    # CADIR 11's own opaque records: cadmpeg typed nothing, so no mapper can rebuild them.
+    if kind in (None, "native", "unresolved"):
+        return {"definition": "native", "kind": kind or "unknown"}
+    # An operation cadmpeg typed and this reader does not translate yet: kept under cadmpeg's kind,
+    # so the report says the gap is a mapper to write, not a decoder to fix.
+    return {"definition": kind, "untranslated": True}
 
 
 def _primitive(v: dict, values: _Values) -> dict:
@@ -1662,6 +1758,7 @@ def translate(doc: dict) -> dict:
     order = [i for i in _timeline(design) if i in raw]
     order += [i for i in raw if i not in order]
     features = []
+    defined: dict[str, dict] = {}
     before = {arena: {} for arena in _ARENAS.values()}
     for ordinal, ident in enumerate(order):
         f = raw[ident]
@@ -1669,8 +1766,9 @@ def translate(doc: dict) -> dict:
             "id": ident,
             "ordinal": ordinal,
             "suppressed": values.flag(f.get("suppressed")) is True,
-            "definition": _definition(ident, f, values, entities, loops, topologies, before, meshes),
+            "definition": _definition(ident, f, values, entities, loops, topologies, before, meshes, defined),
         }
+        defined[ident] = record["definition"]
         label = feature_label(ident)
         if isinstance(f.get("name"), str):
             record["name"] = f["name"]
@@ -1689,6 +1787,8 @@ def translate(doc: dict) -> dict:
                 for b in after["bodies"]
                 if old.get(b) != new[b] and _dict(after["bodies"][b]).get("kind") != "wire"
             ]
+            if record["definition"].get("definition") == "split_body":
+                record["definition"]["pieces"] = _split_pieces(record["definition"], record["outputs"], after)
             entry = topologies.setdefault(f"{ident}#input", {"id": f"{ident}#input", "input_of": ident})
             entry["bodies"] = list(before["bodies"])
             entry["faces"] = list(before["faces"])

@@ -485,16 +485,23 @@ def _body_op(defn: dict, kind: str) -> BodyOp:
     operand = operand if isinstance(operand, dict) else {}
     value = operand.get("value") if isinstance(operand.get("value"), dict) else {}
     bodies = value.get("bodies") if isinstance(value.get("bodies"), list) else []
-    tool = defn.get("tool") if isinstance(defn.get("tool"), dict) else {}
-    tool_value = tool.get("value") if isinstance(tool.get("value"), dict) else {}
-    plane = tool_value.get("plane")
+    tool = _dict(defn.get("tool"))
+    frame = _dict(_dict(tool.get("value")).get("frame"))
+    origin, normal = _vec3(frame.get("origin")), _vec3(frame.get("normal"))
+    pieces = [_dict(p) for p in defn.get("pieces") or []]
     return BodyOp(
         kind=kind,
         operand_kind=str(operand.get("kind") or "unknown"),
         operand_bodies=len([b for b in bodies if isinstance(b, str)]),
         mode=str(defn.get("mode") or ""),
         tool_kind=str(tool.get("kind") or ""),
-        tool_plane=str(plane) if isinstance(plane, str) else "",
+        targets=(
+            tuple(b for b in bodies if isinstance(b, str))
+            if kind == "split_body" and operand.get("kind") == "resolved"
+            else ()
+        ),
+        tool_frame=(origin, normal) if origin and normal else None,
+        pieces=tuple((p["body"], _vec3(p.get("point"))) for p in pieces if isinstance(p.get("body"), str)),
     )
 
 
