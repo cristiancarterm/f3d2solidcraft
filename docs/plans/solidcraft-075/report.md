@@ -44,19 +44,31 @@ changed wording and escaped the converter's regex; the reply then came back as a
 | lot 3 head, upstream public files mounted | 473 | 0 | 9 (platform) |
 | lot 4 head `0fcd645`, plain | 376 | 0 | 157 |
 | lot 4 head `0fcd645`, upstream public files mounted | 524 | 0 | 9 (platform) |
+| lot 4 head `6146ab0`, plain | 381 | 0 | 157 |
+| lot 4 head `6146ab0`, upstream public files mounted | 529 | 0 | 9 (platform) |
 
 ## Owner's 36 designs (aggregate, coordinator's own rerun at `87606a5`)
 
-| | run 1 | run 7 (lot 3) | run 9 (lot 4, `0fcd645`) |
-|---|---|---|---|
-| features exact | 276 | 339 | 398 |
-| features inferred | | 16 | 14 |
-| features fallback | 255 | 192 | 135 |
-| features failed | | 3 | 3 |
-| native bodies | 13 | 20 | 23 |
-| imported bodies | | 29 | 26 |
-| designs verified (of 30 with a solid) | 30 | 30 | 28 |
-| rebuild check exercised / passing | | 12 / 12 | |
+| | run 1 | run 7 (lot 3) | run 9 (lot 4, `0fcd645`) | run 10 (lot 4, `6146ab0`) |
+|---|---|---|---|---|
+| features exact | 276 | 339 | 398 | 321 |
+| features inferred | | 16 | 14 | 12 |
+| features fallback | 255 | 192 | 135 | 214 |
+| of which superseded | | | | 79 |
+| features failed | | 3 | 3 | 3 |
+| native bodies | 13 | 20 | 23 | 23 |
+| imported bodies | | 29 | 26 | 26 |
+| designs verified (of 30 with a solid) | 30 | 30 | 28 | 28 |
+| rebuild check exercised / passing | | 12 / 12 | | |
+
+Run 10 changes the accounting, not the geometry: a feature built `exact` or `inferred` whose every
+output body is later removed for the imported original (because a later feature fell back) was
+never checked, since the final comparison then sees the original. It is now a fallback whose detail
+starts with "superseded". 79 features over 17 designs were counted exact or inferred that way in
+runs 1 to 9. Found through a public design whose first revolve was wrong and reported exact (an
+opaque profile pick read as the whole sketch of 3 regions, turning the bore solid). That revolve
+now takes the one set of regions whose body has the file's analytic faces, else measures against
+the original, else falls back.
 
 Run 9: the two designs no longer verified are now fully native instead of imported, and both
 differ from the original in SolidCraft, not in the reading: one has a fillet blend split across two
