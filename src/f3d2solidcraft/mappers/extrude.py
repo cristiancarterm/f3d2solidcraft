@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -42,11 +41,11 @@ _TERMINATIONS = ("blind", "through_all", "to_face")
 TO_FACE_DUST = 1e-5
 
 
-def _to_face_distance(ctx: Context, feature: Feature, second: bool = False) -> float:
-    """How far a `to_face` side goes, read off the plane of the face it stops at.
+def _to_face_distance(ctx: Context, feature: Feature) -> float:
+    """How far a one-sided `to_face` extrude goes, read off the plane of the face it stops at.
 
-    CADIR 11 gives that plane outright, witnessed on the face's surface (`_to_plane`); IR 10 gave the
-    points below, and `second` (the side against the direction) only has the former.
+    CADIR 11 gives that plane outright, witnessed on the face's surface (`_plane_along`); IR 10 gave
+    the points below.
 
     The face is named through the kernel history, and that state's `edge_geometry` gives a point
     inside every edge bounding it (`Extrude.to_face_points`). Measured on `corpus-06
@@ -59,11 +58,16 @@ def _to_face_distance(ctx: Context, feature: Feature, second: bool = False) -> f
     file does not give; anything short of the above is refused rather than approximated.
     """
     ex = feature.extrude
-    plane = ex.second_to_face_plane if second else ex.to_face_plane
-    if plane is not None:
-        return _to_plane(ctx, feature, plane, second)
+    if ex.to_face_plane is not None:
+        along = _plane_along(ctx, feature, ex.to_face_plane)
+        if along <= TO_FACE_DUST:
+            raise Unsupported(
+                f"extrude termination to_face: the face it stops at is {along:.4g} mm along the "
+                "direction, which is not the side the file extrudes toward"
+            )
+        return along
     points = ex.to_face_points
-    if second or len(points) < 3:
+    if len(points) < 3:
         raise Unsupported("extrude termination to_face: the file gives no geometry for the face it stops at")
     frame = ctx.design.sketches[ex.sketch].frame
     if frame is None:
@@ -98,13 +102,12 @@ def _to_face_distance(ctx: Context, feature: Feature, second: bool = False) -> f
     return abs(distance)
 
 
-def _to_plane(ctx: Context, feature: Feature, plane, second: bool) -> float:
-    """How far a side runs to a plane parallel to its sketch, on the side it runs toward, or refuse.
+def _plane_along(ctx: Context, feature: Feature, plane) -> float:
+    """Where a plane parallel to the sketch lies along the extrude's direction, signed, in mm.
 
-    The plane is anywhere along its normal, so its distance is its point's along the sketch normal.
-    A side runs along the extrude's direction (the first) or against it (the second), and a plane on
-    the other side is not where the file's extrude goes: refused, as is a plane at an angle, which
-    would need a point on the face the file does not give.
+    The plane is anywhere along its normal, so its place is its point's along the sketch normal,
+    turned round for a reversed extrude. A plane at an angle would need a point on the face the file
+    does not give: refused.
     """
     ex = feature.extrude
     frame = ctx.design.sketches[ex.sketch].frame if ex.sketch in ctx.design.sketches else None
@@ -114,13 +117,7 @@ def _to_plane(ctx: Context, feature: Feature, plane, second: bool) -> float:
     if abs(abs(sum(a * b for a, b in zip(normal, face_normal))) - 1.0) > TO_FACE_DUST:
         raise Unsupported("extrude termination to_face: the face it stops at is not parallel to its sketch")
     along = sum((plane[0][i] - frame.origin[i]) * normal[i] for i in range(3))
-    toward = (-1.0 if ex.reversed else 1.0) * (-1.0 if second else 1.0)
-    if along * toward <= TO_FACE_DUST:
-        raise Unsupported(
-            f"extrude termination to_face: the face it stops at is {along:.4g} mm along the sketch "
-            f"normal, which is not the side the file extrudes toward"
-        )
-    return abs(along)
+    return -along if ex.reversed else along
 
 
 def _t(a, b, p) -> float:
@@ -226,12 +223,9 @@ def _two_sides(ex) -> None:
         ex.second_termination == "blind" and ex.second_length_mm is None
     ):
         raise Unsupported("the file gives a side of this two-sided extrude no length to build it to")
-    if ex.backward_sides[0] != ex.backward_sides[1]:
-        # Both limits then lie on one side of the sketch plane, and whether Fusion builds between
-        # them or from the plane to the farther one is not measured.
+    if "through_all" in sides and (any(ex.backward_sides) or "to_face" in sides):
         raise Unsupported(
-            "only one of its sides runs backward (a negative amount), so both limits of this "
-            "two-sided extrude lie on one side of its sketch plane"
+            "a side of this two-sided extrude runs through everything and the other backward or to a face"
         )
 
 
@@ -276,23 +270,55 @@ def touching_for(feature: Feature) -> str:
     return "separate" if several else JOIN_TOUCHING
 
 
-def _swapped(feature: Feature) -> Feature:
-    """The same two-sided extrude stated the other way round: both its amounts are negative, so its
-    first limit lies against the direction and its second along it."""
+def _limit_along(ctx: Context, feature: Feature, second: bool) -> tuple[float, str, list[str]]:
+    """Where one side's limit lies along the direction (signed mm), and the expression of its size.
+
+    CADIR 11's `end` runs along the direction and its `start` against it, each by its amount; a
+    negative amount turns its side round (`backward_sides`). A face is where its plane is.
+    """
     ex = feature.extrude
-    turned = dataclasses.replace(
-        ex,
-        termination=ex.second_termination,
-        length_mm=ex.second_length_mm,
-        distance_param=ex.second_distance_param,
-        to_face_plane=ex.second_to_face_plane,
-        second_termination=ex.termination,
-        second_length_mm=ex.length_mm,
-        second_distance_param=ex.distance_param,
-        second_to_face_plane=ex.to_face_plane,
-        backward_sides=(False, False),
+    if (ex.second_termination if second else ex.termination) == "to_face":
+        plane = ex.second_to_face_plane if second else ex.to_face_plane
+        if plane is None:
+            raise Unsupported(
+                "extrude termination to_face: the file gives no geometry for the face it stops at"
+            )
+        along = _plane_along(ctx, feature, plane)
+        said = (
+            f"a side's to_face read as the plane of the face it stops at, {along:.6g} mm along the direction"
+        )
+        return along, f"{abs(along):.10g} mm", [said]
+    length = ex.second_length_mm if second else ex.length_mm
+    size, warnings = _distance(ctx, length, ex.second_distance_param if second else ex.distance_param)
+    sign = (-1.0 if second else 1.0) * (-1.0 if ex.backward_sides[1 if second else 0] else 1.0)
+    return sign * length, size, warnings
+
+
+def _between(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
+    """A two-sided extent as the stretch between its two limits along the direction.
+
+    Limits on either side of the sketch plane are the two sides `solid.extrude` takes. Both on one
+    side, Fusion builds between them, not from the plane: measured on two private designs, the state
+    after each such extrude has faces at both limits (at 4 and 7.5 mm, and at 2 and 6 mm) and none
+    at the plane. So it starts at the nearer limit and runs to the farther one.
+    """
+    ex = feature.extrude
+    end, end_size, warnings = _limit_along(ctx, feature, second=False)
+    start, start_size, more = _limit_along(ctx, feature, second=True)
+    warnings += more
+    (lo, lo_size), (hi, hi_size) = sorted([(end, end_size), (start, start_size)], key=lambda x: x[0])
+    if hi - lo <= TO_FACE_DUST:
+        raise Unsupported("the two limits of this two-sided extrude coincide")
+    if lo < 0.0 < hi:
+        return {"distance": hi_size, "distance2": lo_size}, warnings
+    # Both limits on one side: start at the lower one along the direction, run to the other.
+    toward_normal = -1.0 if ex.reversed else 1.0
+    offset = lo_size if lo * toward_normal >= 0.0 else negated(lo_size)
+    length = f"({hi_size}) - ({lo_size})" if lo >= 0.0 else f"({lo_size}) - ({hi_size})"
+    warnings.append(
+        f"both limits lie on one side of the sketch plane: built between them, {lo:.6g} to {hi:.6g} mm"
     )
-    return dataclasses.replace(feature, extrude=turned)
+    return {"distance": length, "start_offset": offset}, warnings
 
 
 def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
@@ -306,9 +332,9 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """
     if feature.extrude.termination == "through_all" and feature.extrude.extent_kind == "one_sided":
         return {"through_all": True}, []
-    if feature.extrude.extent_kind == "two_sided" and all(feature.extrude.backward_sides):
-        feature = _swapped(feature)
     ex = feature.extrude
+    if ex.extent_kind == "two_sided" and "through_all" not in (ex.termination, ex.second_termination):
+        return _between(ctx, feature)
     if ex.termination == "to_face":
         reach = _to_face_distance(ctx, feature)
         distance = f"{reach:.10g} mm"
@@ -326,12 +352,6 @@ def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
             extent = {"through_all": True}
         if ex.second_termination == "through_all":
             extent["through_all2"] = True
-        elif ex.second_termination == "to_face":
-            reach = _to_face_distance(ctx, feature, second=True)
-            extent["distance2"] = f"{reach:.10g} mm"
-            warnings.append(
-                f"second side to_face read as the plane of the face it stops at, {reach:.6g} mm against the direction"
-            )
         else:
             extent["distance2"], more = _distance(ctx, ex.second_length_mm, ex.second_distance_param)
             warnings += more

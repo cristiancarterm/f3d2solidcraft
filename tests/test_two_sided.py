@@ -56,7 +56,10 @@ def test_a_side_through_everything_is_stated_as_such():
 @pytest.mark.parametrize(
     ("more", "said"),
     [
-        ({"backward_sides": (False, True)}, "only one of its sides runs backward"),
+        (
+            {"backward_sides": (False, True), "second_termination": "through_all", "second_length_mm": None},
+            "through everything and the other backward",
+        ),
         ({"second_termination": "to_face"}, "no geometry for the face it stops at"),
         ({"second_length_mm": None}, "no length"),
     ],
@@ -114,16 +117,53 @@ def test_a_side_to_a_face_runs_to_its_plane_on_its_own_side(reversed_):
     )
     extent, warnings = _extent(_on_a_sketch(feature), feature)
     assert extent == {"distance": "fusion_d1", "distance2": "4 mm"}
-    assert "4 mm against the direction" in warnings[0]
+    assert "to_face read as the plane" in warnings[0]
 
 
-def test_a_face_on_the_other_side_or_at_an_angle_is_refused():
-    wrong_side = ((0.0, 0.0, 5.0), (0.0, 0.0, 1.0))
+def test_a_face_at_an_angle_is_refused():
     tilted = ((0.0, 0.0, -5.0), (0.0, 1.0, 1.0))
-    for plane, said in ((wrong_side, "not the side"), (tilted, "not parallel")):
-        feature = _two_sided(second_termination="to_face", second_length_mm=None, second_to_face_plane=plane)
-        with pytest.raises(Unsupported, match=said):
-            _extent(_on_a_sketch(feature), feature)
+    feature = _two_sided(second_termination="to_face", second_length_mm=None, second_to_face_plane=tilted)
+    with pytest.raises(Unsupported, match="not parallel"):
+        _extent(_on_a_sketch(feature), feature)
+
+
+def test_both_limits_on_one_side_are_built_between_them():
+    """A face beyond the first side's own limit: Fusion's body runs from that limit to the face."""
+    beyond = ((0.0, 0.0, 8.5), (0.0, 0.0, 1.0))  # 7.5 mm above a sketch at z = 1
+    feature = _two_sided(second_termination="to_face", second_length_mm=None, second_to_face_plane=beyond)
+    extent, warnings = _extent(_on_a_sketch(feature), feature)
+    assert extent == {"distance": "(7.5 mm) - (fusion_d1)", "start_offset": "fusion_d1"}
+    assert "built between them" in warnings[-1]
+
+
+def test_one_backward_side_of_a_reversed_extrude_is_built_between_its_limits():
+    """Read on a private design: end 7.5 mm along a reversed direction, start -4 mm, so both limits
+    lie on the direction's side, and the state after it has faces at 4 and 7.5 mm only."""
+    feature = _two_sided(reversed=True, length_mm=7.5, second_length_mm=4.0, backward_sides=(False, True))
+    extent, _ = _extent(_ctx(feature), feature)
+    assert extent == {"distance": "(fusion_d1) - (fusion_d2)", "start_offset": "-fusion_d2"}
+
+
+def test_the_engine_runs_a_reversed_extrude_from_its_offset_along_the_normal(tools):
+    """The engine measurement the reading above rests on, kept as a tripwire."""
+    with Engine(tools.solidcraft_cli) as eng:
+        eng.new_design()
+        eng.execute("sketch.create", {"plane": "XY"})
+        eng.execute("sketch.rectangle.two_point", {"p0": [0, 0], "p1": [10, 10]})
+        eng.execute("sketch.finish", {})
+        out = eng.execute(
+            "solid.extrude",
+            {
+                "profiles": "all",
+                "distance": "3.5 mm",
+                "start_offset": "-4 mm",
+                "direction": "negative",
+                "operation": "new",
+            },
+        )
+        name = out["created_bodies"][0]
+        box = next(b for b in eng.measure()["bodies"] if b["name"] == name)["bbox"]
+    assert (round(box["min"][2], 6), round(box["max"][2], 6)) == (-7.5, -4.0)
 
 
 def test_one_side_to_a_face_runs_along_the_direction():
