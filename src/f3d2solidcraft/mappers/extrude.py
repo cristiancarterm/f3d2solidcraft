@@ -1018,8 +1018,9 @@ def _infer_regions(
     total = len(_engine_regions(ctx, sketch_name))
     if total <= 0:
         raise Unsupported("the sketch has no region to extrude")
-    if total > MAX_REGIONS:
-        raise Unsupported(f"{total} regions in one sketch (limit {MAX_REGIONS})")
+    cap = MAX_REGIONS if ctx.max_regions is None else ctx.max_regions
+    if total > cap:
+        raise Unsupported(f"{total} regions in one sketch (limit {cap}, `--max-regions`)")
     # Every criterion here measures the whole set once and then each region in turn, so the search
     # is `total + 1` questions and the loop below will not start one it cannot pay for. A search
     # that cannot reach its last question cannot answer, and running it anyway spends the budget for

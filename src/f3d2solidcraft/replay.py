@@ -208,8 +208,9 @@ def replay(
     engine: Engine,
     oracle: Oracle | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
 ) -> tuple[ReplayResult, Context]:
-    ctx = Context(engine, design, {}, {}, {}, {}, {}, oracle=oracle)
+    ctx = Context(engine, design, {}, {}, {}, {}, {}, oracle=oracle, max_regions=max_regions)
     parameter_warnings = add_parameters(ctx)
     component_warnings = create_components(ctx)
     fallback: set[str] = set()

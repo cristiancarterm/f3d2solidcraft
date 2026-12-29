@@ -68,6 +68,9 @@ class Context:
     # declare no output at all and whose fillets at 3 and 9 were refused for "its body was not
     # rebuilt natively" (spec section 107). Set on every build, so it is always the last one's.
     orphan_bodies: tuple[str, ...] = ()
+    # How many regions a sketch may hold for an opaque profile to be inferred by measuring each one;
+    # None is `mappers.extrude.MAX_REGIONS`, the measured default (`convert --max-regions`).
+    max_regions: int | None = None
     # The sheet metal rule made for each thickness the file states, in millimetres as the rule's
     # name spells it. A rule is a design-wide object, not a feature's parameter: `sheet.flange`
     # refuses a thickness passed to it and takes the rule's, so one rule per distinct thickness is

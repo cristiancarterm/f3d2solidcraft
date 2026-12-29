@@ -63,6 +63,7 @@ def _in_engine(
     strict: bool,
     unmeasurable: set[str],
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
 ) -> tuple:
     """The whole engine half of a conversion, in the one engine process of the run.
 
@@ -89,7 +90,7 @@ def _in_engine(
         # dies keeps its own error (`Oracle.__exit__` only swallows a failed delete then),
         # while on success a failed delete still aborts instead of saving the reference.
         with oracle if oracle is not None else contextlib.nullcontext():
-            result, ctx = replay(design, eng, oracle, progress=progress)
+            result, ctx = replay(design, eng, oracle, progress=progress, max_regions=max_regions)
             # The reference the oracle already read *is* the original, so the verification
             # takes its view of it from there instead of opening the STEP again at the end.
             original = _reference_reading(oracle)
@@ -174,6 +175,7 @@ def convert(
     force: bool,
     tools: Tools,
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
 ) -> dict:
     # Every path the engine sees is spelt out in full: on Windows it refuses an 8.3 short name, which a
     # user's own path can be as much as the temp dir below (spec of `long_path`).
@@ -236,6 +238,7 @@ def convert(
                         strict,
                         unmeasurable,
                         progress=progress,
+                        max_regions=max_regions,
                     )
                     break
                 except PlacementsUnmeasurable as exc:
@@ -552,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--report", type=Path)
     c.add_argument("--force", action="store_true")
     c.add_argument(
+        "--max-regions",
+        type=int,
+        help="most regions a sketch may hold for an opaque profile to be inferred (default 29, measured)",
+    )
+    c.add_argument(
         "--progress",
         action="store_true",
         help="write one JSON line per feature, and one with the exit code at the end (for the desktop app)",
@@ -602,7 +610,15 @@ def main(argv: list[str] | None = None) -> int:
                 def progress(index: int, total: int, name: str) -> None:
                     _event({"event": "feature", "index": index, "total": total, "name": name})
 
-            report = convert(args.f3d, args.output, args.report, args.force, tools, progress=progress)
+            report = convert(
+                args.f3d,
+                args.output,
+                args.report,
+                args.force,
+                tools,
+                progress=progress,
+                max_regions=args.max_regions,
+            )
         except (
             ToolMissing,
             ToolFailed,

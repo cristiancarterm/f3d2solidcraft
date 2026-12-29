@@ -1,8 +1,11 @@
 """A trimmed region that other curves of the sketch split: the engine regions it is made of."""
 
 import math
+from types import SimpleNamespace
 
-from f3d2solidcraft.mappers import Context
+import pytest
+
+from f3d2solidcraft.mappers import Context, Unsupported, extrude
 from f3d2solidcraft.mappers.extrude import _split_trimmed
 from f3d2solidcraft.model import Design, Sketch, SketchEntity
 
@@ -81,3 +84,14 @@ def test_a_hole_of_the_file_no_piece_has_splits_nothing():
         _split_trimmed(ctx, sketch, SQUARE, [_hole_polygon(1.0)], own, holes, _profiles(), 100 - math.pi)
         is None
     )
+
+
+def test_the_region_cap_for_inference_is_a_setting_of_the_run(monkeypatch):
+    ctx, _ = _ctx()
+    ctx.max_regions = 2
+    ctx.oracle = SimpleNamespace(bodies=[])
+    monkeypatch.setattr(extrude, "declared_reference", lambda *_: None)
+    monkeypatch.setattr(extrude, "_engine_regions", lambda *_: [{}] * 3)
+    feature = SimpleNamespace(extrude=SimpleNamespace(reversed=False))
+    with pytest.raises(Unsupported, match=r"3 regions in one sketch \(limit 2"):
+        extrude._infer_regions(ctx, feature, "Sketch1", {}, "new", [])
