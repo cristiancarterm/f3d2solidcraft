@@ -32,6 +32,7 @@ def map_base_feature(feature: Feature, ctx: Context) -> list[str]:
 
 
 @register("Lienzo")
+@register("Canevas")
 @register("Canvas")
 def map_canvas(feature: Feature, ctx: Context) -> list[str]:
     """A canvas is a reference image placed on a plane: no geometry, and nothing failed.

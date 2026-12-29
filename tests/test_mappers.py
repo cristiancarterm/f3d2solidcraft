@@ -305,3 +305,11 @@ def test_every_parameter_of_a_parametric_design_is_created(tools, corpus_design)
     # the formula the designer wrote, not a number standing in for it
     formula = next(p for p in listed if p["name"] == "X_ComputedEdgeChamfer")
     assert formula["expression"].startswith("max(min(min(CaseExteriorHeight")
+
+
+def test_a_french_canvas_is_a_canvas_too():
+    """Fusion in French labels a canvas `Canevas`; cadmpeg leaves it `native` as it does `Lienzo`."""
+    from f3d2solidcraft.mappers import MAPPERS
+    from f3d2solidcraft.mappers.records import map_canvas
+
+    assert MAPPERS["Canevas"] is map_canvas
