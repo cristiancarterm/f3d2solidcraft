@@ -79,9 +79,10 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
     # Lot 3: 35 exact, 1 inferred, 13 fallback, every root under data cadmpeg 0.7.18 leaves out.
     assert report["counts"] == {"exact": 35, "inferred": 1, "fallback": 13, "failed": 0, "skipped": 0}
     # The user's own feature names: 7 extrudes followed a parameter (5 under IR 10, named `Extrude N`);
-    # 16 links since lot 3, which rebuilds more extrudes and links a second side and a start offset.
+    # 14 links since lot 3, which rebuilds more extrudes and links a second side and a start offset
+    # (16 for a while: `Latch Extrude` was left built twice past the undo cap, see test_overlap_rollback).
     extrudes = [(feature, expression) for source, feature, expression in linked if "Extrude" in feature]
-    assert len(extrudes) == 16, extrudes
+    assert len(extrudes) == 14, extrudes
     assert ("Latch Frame Extrude", "LatchFrameThickness") in extrudes
     assert len([x for x in linked if x[0] == "sketch"]) == 23
 

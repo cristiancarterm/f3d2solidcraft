@@ -1652,6 +1652,10 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     if _OPERATIONS[ex.op] != "new" and not targets_named:
         raise no_target(ctx, _OPERATIONS[ex.op])
     depth = ctx.engine.undo_depth()
+    # With it, the timeline: past the engine's 200-step undo cap the depth alone undoes nothing, and
+    # the extrude the guard turns back stayed beside the measured one (read on a public design: two
+    # copies of one latch, the second surviving into the saved file).
+    timeline = ctx.engine.timeline_ids()
     # A join's target as it stands before it, so what this feature adds can be read on its own.
     # Only on the declared path: on the measured one `_added_inside` already judged every region by
     # what it puts inside the finished body, so asking again would only re-measure its own answer.
@@ -1688,7 +1692,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         # already on the measured path has no second answer to try.
         if inferred or ctx.oracle is None:
             raise Unsupported(wrong)
-        roll_back(ctx.engine, depth)
+        roll_back(ctx.engine, depth, timeline)
         try:
             picks, total, measured_warnings = _measured(ctx, feature, sketch_name, extent, targets_named)
         except Unsupported as exc:
