@@ -215,6 +215,9 @@ def replay(
     fallback: set[str] = set()
     reports: list[FeatureReport] = []
     ordered = sorted(design.features, key=lambda f: f.ordinal)
+    # The item of the last feature rebuilt and the timeline before it: what it added is read off the
+    # next feature's timeline, which is read anyway, rather than at the cost of a call of its own.
+    built: tuple[int, set[int]] | None = None
     for index, f in enumerate(ordered, start=1):
         # Told before the feature runs, so a reader sees which one a long step is stuck on.
         if progress is not None:
@@ -241,6 +244,9 @@ def replay(
             continue
         start = engine.undo_depth()
         timeline = engine.timeline_ids()  # the undo stack caps at 200; this is what says what is there
+        if built is not None:
+            ctx.timeline_of[built[0]] = tuple(i for i in timeline if i not in built[1])
+            built = None
         saved = [dict(m) for m in _maps(ctx)]
         # The bodies this failure condemns: the feature's own outputs, or the ones a mapper names
         # when the feature records none of its own (see `Unsupported.bodies`). Without them a
@@ -264,6 +270,7 @@ def replay(
             detail = f"internal mapper error: {type(exc).__name__}: {exc}"
         else:
             report(status, warnings=routed + warnings)
+            built = (f.item, set(timeline)) if f.item is not None else None
             continue
         roll_back(engine, start, timeline)
         for live, copy in zip(_maps(ctx), saved):
@@ -272,6 +279,8 @@ def replay(
         condemned = condemned or _suspect(f, ctx)
         fallback.update(condemned)
         report("fallback" if condemned else "failed", detail, routed)
+    if built is not None:
+        ctx.timeline_of[built[0]] = tuple(i for i in engine.timeline_ids() if i not in built[1])
     component_warnings += apply_placements(ctx)
     sketches = _unnamed_sketches(ctx)
     # A visible body no feature produced natively (e.g. a file with bodies but no timeline) only

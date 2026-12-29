@@ -112,23 +112,58 @@ def _mirror(feature: Feature, ctx: Context) -> list[str]:
     return warnings
 
 
+def _seed_of(feature: Feature, ctx: Context) -> tuple[dict, list[str]]:
+    """What the engine is handed to repeat a pattern's seed features, and what was said about it.
+
+    The features themselves, by the engine's names for them, unless they are every feature that made
+    and changed the bodies they touch: then repeating them is repeating those bodies, which the
+    engine does for any feature (it repeats a shell only as the body it hollowed).
+    """
+    pattern = feature.pattern
+    seeds = set(pattern.seed_features)
+    seeded = [f for f in ctx.design.features if f.item in seeds]
+    bodies = sorted({b for f in seeded for b in f.outputs})
+    alone = (
+        bodies
+        and len(seeded) == len(seeds)
+        and all(b in ctx.body_names for b in bodies)
+        and all(
+            f.item in seeds
+            for f in ctx.design.features
+            if f.ordinal < feature.ordinal and set(f.outputs) & set(bodies)
+        )
+    )
+    if alone:
+        said = f"the seed features are every feature that made and changed its {len(bodies)} body(ies): those are repeated"
+        return {"bodies": [ctx.body_names[b] for b in bodies]}, [said]
+    names = ctx.engine.timeline_names()
+    return {
+        "features": [names[e] for i in pattern.seed_features for e in ctx.timeline_of[i] if e in names]
+    }, []
+
+
 def _of_features(feature: Feature, ctx: Context) -> list[str]:
     """A mirror or circular pattern that repeats features: the engine repeats them by their names.
 
-    Each copied feature is named in the timeline as the file names it, so the names are the file's;
-    the plane or the axis is the one CADIR 11 resolves, used as it is (a features pattern belongs to
-    the component its features are authored in, which is the one the replay has active).
+    The features are found by the timeline entries the replay recorded for each (`timeline_of`), so
+    by the engine's own names for them; the plane or the axis is the one CADIR 11 resolves, used as
+    it is (a features pattern belongs to the component its features are authored in, which is the
+    one the replay has active).
     """
     pattern = feature.pattern
-    items = set(pattern.seed_features)
-    copied = [f.name for f in ctx.design.features if f.item in items]
-    if not items or len(copied) != len(items):
-        raise Unsupported("the file does not name, among its features, every feature this pattern repeats")
+    if not pattern.seed_features:
+        raise Unsupported("the file names no feature for this pattern to repeat")
+    missing = [i for i in pattern.seed_features if not ctx.timeline_of.get(i)]
+    if missing:
+        raise Unsupported(
+            f"{len(missing)} of the {len(pattern.seed_features)} features this pattern repeats were not rebuilt"
+        )
+    seed, warnings = _seed_of(feature, ctx)
     if pattern.form == "mirror":
         if pattern.mirror_origin is None or pattern.mirror_normal is None:
             raise Unsupported("the file resolves no plane for this mirror")
         params = {
-            "features": copied,
+            **seed,
             "plane": {"origin": list(pattern.mirror_origin), "normal": list(pattern.mirror_normal)},
             "name": feature.name,
         }
@@ -140,7 +175,7 @@ def _of_features(feature: Feature, ctx: Context) -> list[str]:
             raise Unsupported("the file gives this circular pattern no count or no angle")
         degrees = math.degrees(pattern.angle_rad)
         params = {
-            "features": copied,
+            **seed,
             "axis": {"origin": list(pattern.axis_origin), "dir": list(pattern.axis_direction)},
             "count": named_length(ctx, pattern.count_param, pattern.count, "") or round(pattern.count),
             "angle": named_length(ctx, pattern.angle_param, degrees, "deg") or f"{degrees:.10g} deg",
@@ -150,8 +185,9 @@ def _of_features(feature: Feature, ctx: Context) -> list[str]:
     try:
         out = ctx.engine.execute(command, params)
     except CommandRefused as exc:
-        raise Unsupported(f"{command} refused to repeat {', '.join(copied)}: {exc.message}") from None
-    warnings: list[str] = []
+        raise Unsupported(
+            f"{command} refused to repeat {', '.join(next(iter(seed.values())))}: {exc.message}"
+        ) from None
     name_outputs(feature, ctx, out, warnings)
     return warnings
 

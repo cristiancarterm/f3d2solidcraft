@@ -374,6 +374,13 @@ class Engine:
         design = self.call("inspect_design", {"measure": False, "sketches": False})
         return [int(f["id"]) for f in design.get("timeline") or [] if f.get("id") is not None]
 
+    def timeline_names(self) -> dict[int, str]:
+        """The name of each feature in the timeline, by its id."""
+        design = self.call("inspect_design", {"measure": False, "sketches": False})
+        return {
+            int(f["id"]): str(f.get("name")) for f in design.get("timeline") or [] if f.get("id") is not None
+        }
+
     def undo(self) -> None:
         self.query("edit.undo")
 
