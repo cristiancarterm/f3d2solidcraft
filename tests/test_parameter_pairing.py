@@ -76,13 +76,16 @@ def test_the_saved_caja_carries_its_extrude_distances_and_sketch_dimensions_as_p
     assert report["unpaired_features"] == 0
     # CADIR 11 (cadmpeg 0.7.18): 49 timeline features where IR 10 listed 37; 21 exact, 2 fallback
     # and 14 failed under IR 10. `Latch Extrude` is exact since its offset start is read.
-    # Lot 3: 35 exact, 1 inferred, 13 fallback, every root under data cadmpeg 0.7.18 leaves out.
-    assert report["counts"] == {"exact": 35, "inferred": 1, "fallback": 13, "failed": 0, "skipped": 0}
+    # Lot 3: 35 exact, 1 inferred, 13 fallback; 41 / 1 / 3 since the opaque joints and positions
+    # condemn no body (4 failed: those four, which make none), every root under data cadmpeg 0.7.18
+    # leaves out.
+    assert report["counts"] == {"exact": 41, "inferred": 1, "fallback": 3, "failed": 4, "skipped": 0}
     # The user's own feature names: 7 extrudes followed a parameter (5 under IR 10, named `Extrude N`);
     # 14 links since lot 3, which rebuilds more extrudes and links a second side and a start offset
-    # (16 for a while: `Latch Extrude` was left built twice past the undo cap, see test_overlap_rollback).
+    # (16 for a while: `Latch Extrude` was left built twice past the undo cap, see test_overlap_rollback);
+    # 15 once the joints condemn no body and the extrude after them is rebuilt.
     extrudes = [(feature, expression) for source, feature, expression in linked if "Extrude" in feature]
-    assert len(extrudes) == 14, extrudes
+    assert len(extrudes) == 15, extrudes
     assert ("Latch Frame Extrude", "LatchFrameThickness") in extrudes
     assert len([x for x in linked if x[0] == "sketch"]) == 23
 
@@ -229,8 +232,9 @@ def test_the_saved_caja_shows_the_users_names_and_formulas(saved):
     assert "HingeDiameter / 2" in expressions  # a formula dimension, d34
     # `d35` is `45 deg`, a plain number, so it keeps a parameter of its own (see the test after this
     # one); it shows here since 0.4.2, when an angular sketch dimension started to arrive.
-    # `d52` (360 deg) and `d130` (-180 deg) are the angles of two revolves rebuilt since lot 3.
-    plain = {"fusion_d35", "fusion_d52", "fusion_d130"}
+    # `d52` (360 deg) and `d130` (-180 deg) are the angles of two revolves rebuilt since lot 3, and
+    # `d234` and `d236` plain numbers of features the joints no longer condemn.
+    plain = {"fusion_d35", "fusion_d52", "fusion_d130", "fusion_d234", "fusion_d236"}
     assert not [e for e in expressions - plain if re.search(r"\bfusion_d\d+\b|\bd\d+_\d+\b", e)], expressions
 
 

@@ -371,5 +371,7 @@ def test_caja_converts_to_the_same_thing_with_no_feature_left_to_the_survey(tool
     detail = next(f["detail"] for f in report["features"] if f["ordinal"] == 50)
     assert detail == "builds on a body that is already a fallback import"
     assert report["verification"]["ok"] is True
-    # Lot 3: 35 exact, 1 inferred, 13 fallback, every root under data cadmpeg 0.7.18 leaves out.
-    assert report["counts"] == {"exact": 35, "inferred": 1, "fallback": 13, "failed": 0, "skipped": 0}
+    # Lot 3: 35 exact, 1 inferred, 13 fallback; 41 / 1 / 3 since the opaque joints and positions
+    # condemn no body (4 failed: those four, which make none), every root under data cadmpeg 0.7.18
+    # leaves out.
+    assert report["counts"] == {"exact": 41, "inferred": 1, "fallback": 3, "failed": 4, "skipped": 0}

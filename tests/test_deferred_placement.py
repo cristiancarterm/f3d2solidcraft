@@ -81,3 +81,18 @@ def test_while_components_wait_to_be_placed_bodies_of_the_others_are_not_overlap
     assert unplaced_neighbours(ctx) == set()  # every component already placed
     ctx.pending_placements.append(("occurrence", "O1", "Top"))
     assert unplaced_neighbours(ctx) == {"Body1"}
+
+
+def test_an_opaque_joint_or_position_condemns_no_body():
+    # A joint or a captured position moves components, which the replay does from the placements the
+    # file resolves (`apply_placements`); it changes no body, so its own failure condemns none.
+    from f3d2solidcraft.model import Feature
+    from f3d2solidcraft.replay import _suspect
+
+    design = Design(source="", parameters=[], sketches={}, features=[], bodies=[])
+    ctx = Context(None, design, {}, {}, {}, {"b1": "Body1"}, {})
+    for tag in ASSEMBLY_MOTION:
+        joint = Feature(
+            ordinal=3, name="Joint1", tag=tag, definition_kind="native", suppressed=False, outputs=()
+        )
+        assert _suspect(joint, ctx) == ()

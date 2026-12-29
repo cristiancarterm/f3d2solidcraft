@@ -189,8 +189,13 @@ CONSTRUCTION = frozenset({"WorkPlane", "PlanoDeObra", "WorkAxis"})
 
 
 def _suspect(f: Feature, ctx: Context) -> tuple[str, ...]:
-    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid."""
-    return () if f.tag in CONSTRUCTION else _standing(ctx)
+    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid.
+
+    Nor when it moves components (`ASSEMBLY_MOTION`): a joint or a captured position changes no body,
+    and the replay places the components from the placements the file resolves. Read on a public
+    design whose opaque joints condemned six later features that build on bodies they never touched.
+    """
+    return () if f.tag in CONSTRUCTION or f.tag in ASSEMBLY_MOTION else _standing(ctx)
 
 
 # The Fusion labels of the features that move components: a joint (`Assemble`, as cadmpeg tags it)
