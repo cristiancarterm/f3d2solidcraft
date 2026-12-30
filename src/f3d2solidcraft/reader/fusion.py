@@ -24,6 +24,8 @@ from f3d2solidcraft._vendor.ezf3d.streams.segment import Segment, read_segment
 from f3d2solidcraft.model import Parameter
 
 _META = "/MetaStream.dat"
+#: The suffix of a design in a package, and the package's own description of how its members refer.
+_DESIGN, _DESCRIPTION = ".f3d", "DesignDescription.json"
 
 # Where a parameter record's length-prefixed expression starts. ezf3d assumes 31 and every design of
 # Cristián's corpus puts it at 35: four more bytes of leading zeros, and the byte that reads 05 in
@@ -62,19 +64,46 @@ def _convert(p) -> Parameter:
     return Parameter(p.name, p.expression, p.role, p.unit, value_mm)
 
 
+def _design_member(package: zipfile.ZipFile) -> str:
+    """The member of a package that holds its design: the root, or what a root that is none derives from."""
+    root = json.loads(package.read("Manifest.json"))["root"]
+    if root.lower().endswith(_DESIGN):
+        return root
+    designs = [name for name in package.namelist() if name.lower().endswith(_DESIGN)]
+    graphs = []
+    if _DESCRIPTION in package.namelist():
+        described = json.loads(package.read(_DESCRIPTION)).get("designDescription") or {}
+        graphs = described.get("designGraphs") or []
+    objects = {o["id"]: o for graph in graphs for o in graph.get("designObjects") or []}
+    source = next((o for o in objects.values() if o.get("relativePath") == root), {})
+    derived = [
+        objects[i]["relativePath"]
+        for reference in source.get("references") or []
+        if reference.get("type") == "DERIVED"
+        for i in reference.get("ids") or []
+        if i in objects and objects[i].get("relativePath") in designs
+    ]
+    for found in (derived, designs):
+        if len(found) == 1:
+            return found[0]
+    raise ValueError(
+        f"this package's root is {root}, and which of its {len(designs)} designs it shows is open"
+    )
+
+
 def open_archive(source: Path) -> F3DArchive:
     """The design archive of a `.f3d`, or of the root member inside a `.f3z` package.
 
     A `.f3z` is a ZIP of `.f3d` members: `Manifest.json` names the root and `DesignDescription.json`
     is the XREF graph of the rest. Only the root carries the design's own timeline — ezf3d reads a
     member from memory, so nothing is unpacked to disk. cadmpeg reads the package itself and merges
-    the referenced members as occurrences, which is why only the root is needed here.
+    the referenced members as occurrences, which is why only the root is needed here. A package
+    exported from a drawing has the drawing for root: the design is the one it was drawn from.
     """
     if source.suffix.lower() != ".f3z":
         return F3DArchive(str(source))
     with zipfile.ZipFile(source) as package:
-        root = json.loads(package.read("Manifest.json"))["root"]
-        return F3DArchive(io.BytesIO(package.read(root)))
+        return F3DArchive(io.BytesIO(package.read(_design_member(package))))
 
 
 def design_streams(archive: F3DArchive) -> tuple[Segment, str, str]:

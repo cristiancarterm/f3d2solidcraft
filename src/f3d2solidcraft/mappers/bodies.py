@@ -1,15 +1,14 @@
-"""Delete, split and paste of whole bodies: the operation is in the file and the bodies are not.
+"""Delete, split and paste of whole bodies.
 
-Three families cadmpeg types, five features in the corpus, and not one of them names a body this
-converter can reach. They are here together because the report used to say *"no mapper for X"* for
-all three, which reads as this converter's work still to do — and it is not: the recipe is read in
-full and what is missing is in the file. Sections 109, 113 and 116 made the same point for
-`Combine`, the loft and the `Mirror`; this is the same move for the rest of them (spec section 117).
+Three families cadmpeg types. A delete and a paste are refused by the bodies the file does not
+name (spec section 117). A split is rebuilt where CADIR 11 resolves its target body and its plane.
 """
 
 from __future__ import annotations
 
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
+from f3d2solidcraft.mappers.components import placed_point
+from f3d2solidcraft.mappers.planes import plane_for
 from f3d2solidcraft.model import Feature
 
 
@@ -51,35 +50,54 @@ def map_delete_body(feature: Feature, ctx: Context) -> list[str]:
 @register("Split")
 @definition("split_body")
 def map_split_body(feature: Feature, ctx: Context) -> list[str]:
-    """Refuse a split by its target, and say what its tool is while doing it.
+    """Split one body along a plane with `solid.split_body`, each piece under the file's body id.
 
-    `solid.split_body` takes `body` and a plane — by name, which is how this converter builds a
-    construction plane — so the two corpus cases are one step apart from each other:
-
-    | | target | tool |
-    | --- | --- | --- |
-    | `corpus-03` ordinal 55 | `historical` | `faces`, also `historical` |
-    | `corpus-07…` ordinal 4 | `historical` | **`plane`**, a feature id of the design |
-
-    The target is what both are missing, so it is what the refusal blames (section 104). The tool is
-    named in the same sentence because it is the difference between them: the corpus-07's split needs
-    one thing, the corpus-03's needs two.
-
-    And on the corpus-07's, measured at its own ordinal: there is **no body standing at all** — the
-    `Base Feature` before it carries B-rep and no recipe, so `body_names` is empty and both body ids
-    are already condemned. Its `WorkPlane 1` is `exact`. The plane is there and there is nothing to
-    cut (spec section 117).
+    CADIR 11 resolves the target body and the plane (a datum plane's frame or an origin plane), and
+    the state after the split gives each body it leaves with a point of it off the plane. The engine
+    keeps the body's name on a piece of its own choice, the larger, and which piece holds the target's
+    point says which id each name stands for. It is not told where to keep the name (`keep_name_at`):
+    that is a fixed point, which a changed parameter can leave outside every piece, and the split then
+    fails with all that follows it. A split that leaves more than two bodies is refused: two points
+    do not name three pieces.
     """
     op = _recipe(feature, "split")
-    tool = {
-        "plane": "its tool is a plane the file names by feature id, which `solid.split_body` takes by name",
-        "faces": "its tool is a set of faces the file names by kernel identity, which nothing here "
-        "resolves either",
-    }.get(op.tool_kind, f"its tool is {op.tool_kind!r}")
-    raise Unsupported(
-        f"the target of this split is a {op.operand_kind!r} body id, which names a state of the "
-        f"kernel and no body of the design; {tool}"
+    if op.tool_kind != "plane":
+        raise Unsupported(f"its tool is {op.tool_kind!r}, and only a plane is read")
+    if op.tool_frame is None:
+        raise Unsupported("the file does not resolve the plane this split cuts along")
+    if len(op.targets) != 1:
+        raise Unsupported(
+            f"the file resolves {len(op.targets)} target bodies for this split, and solid.split_body "
+            "takes one"
+        )
+    (target,) = op.targets
+    name = ctx.body_names.get(target)
+    if name is None:
+        raise Unsupported("its body was not rebuilt natively")
+    points = dict(op.pieces)
+    others = [body for body in points if body != target]
+    if points.get(target) is None or len(others) != 1 or points[others[0]] is None:
+        raise Unsupported(
+            f"the file gives {len(points)} piece(s) for this split, with a point off the plane for "
+            f"{sum(p is not None for p in points.values())}; one point on each of two pieces is read"
+        )
+    out = ctx.engine.execute(
+        "solid.split_body",
+        {
+            "body": name,
+            "plane": plane_for(ctx, op.tool_datum, op.tool_frame),
+            "name": feature.name,
+        },
     )
+    created = list(out.get("created_bodies") or [])
+    if len(created) != 1:
+        raise Unsupported(f"the split of {name!r} made {len(created)} new bodies where the file has one")
+    asked = {"body": name, "points": [list(placed_point(ctx, points[target]))]}
+    (place,) = ctx.engine.query("inspect.classify_points", asked)["results"]
+    kept = place["class"] != "outside"
+    ctx.body_names[target], ctx.body_names[others[0]] = (name, created[0]) if kept else (created[0], name)
+    ctx.orphan_bodies = ()
+    return []
 
 
 @register("CopyPasteBodies")

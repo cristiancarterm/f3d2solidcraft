@@ -1,4 +1,6 @@
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -33,9 +35,9 @@ def cube_step(tools, tmp_path_factory):
     """
     out = tmp_path_factory.mktemp("cube") / "cube10.step"
     with Engine(tools.solidcraft_cli, [out.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10})
-        eng.call("export", {"path": str(out)})
+        eng.query("file.export", {"path": str(out)})
     return out
 
 
@@ -66,7 +68,7 @@ def test_missing_edges_matches_by_midpoint():
 def test_overlap_measures_the_exact_shared_volume(tools, cube_step):
     """A 4 mm cube sitting in the corner of the 10 mm reference shares exactly 4³ mm³ with it."""
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, cube_step) as oracle:
             eng.execute("solid.box", {"length": 4, "width": 4, "height": 4})
             probe = next(b for b in eng.measure()["bodies"] if b["name"] not in oracle.bodies)
@@ -162,7 +164,7 @@ def test_a_listing_cut_short_is_not_a_reading_either(tools):
     that truncates anyway (spec section 132).
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 200, "width": 10, "height": 5, "corner": [0, 0, 0]})
         box = eng.body_names()[0]
         eng.execute("solid.box", {"length": 1, "width": 2, "height": 2, "corner": [1, 4, 4]})
@@ -208,7 +210,7 @@ def test_an_answer_measured_by_boolean_is_exact_and_needs_no_second_sampling(too
     that is 500 exact. Since 0.40.1 is the floor, exactness is asserted outright (spec section 147).
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 20, "width": 10, "height": 5, "corner": [0, 0, 0]})
         eng.execute("solid.box", {"length": 20, "width": 10, "height": 5, "corner": [10, 0, 0]})
         a, b = eng.body_names()[:2]
@@ -237,7 +239,7 @@ def test_an_answer_measured_by_boolean_is_exact_and_needs_no_second_sampling(too
 def test_overlap_refuses_instead_of_reporting_a_false_zero(tools, cube_step):
     """A reference body the engine cannot resolve must not read as "nothing overlaps"."""
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, cube_step)
         eng.execute("solid.box", {"length": 4, "width": 4, "height": 4})
         probe = next(b for b in eng.measure()["bodies"] if b["name"] not in oracle.bodies)
@@ -266,7 +268,7 @@ def test_a_question_costs_one_unit_of_budget_however_long_the_engine_takes(tools
     identical, and the clock has to be the only thing that notices.
     """
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, cube_step) as oracle:
             eng.execute("solid.box", {"length": 4, "width": 4, "height": 4})
             probe = next(b["name"] for b in eng.measure()["bodies"] if b["name"] not in oracle.bodies)
@@ -301,7 +303,7 @@ def test_the_clock_is_a_valve_that_says_so_instead_of_changing_a_count(tools, mo
     and that is what is checked.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle(eng, component=0, bodies=["none of this is asked for"])
         monkeypatch.setattr(oracle_module, "CLOCK_CEILING_SECONDS", 10.0)
         oracle.spent = 9.0
@@ -328,7 +330,7 @@ def test_engine_work_that_asks_nothing_is_charged_explicitly(tools):
     section 130 took out, so now it says what it spends.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle(eng, component=0, bodies=["none of this is asked for"])
         oracle.charge()
         oracle.charge(3)
@@ -352,7 +354,7 @@ def test_a_refused_reference_import_is_an_unavailable_oracle(tools, tmp_path, fi
     not_a_step = tmp_path / filename
     not_a_step.write_text("this file is not a STEP model at all\n")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         before = eng.call("inspect_design", {"measure": False, "sketches": False})
         with pytest.raises(OracleUnavailable) as refused:
             Oracle.open(eng, not_a_step)
@@ -364,7 +366,7 @@ def test_a_refused_reference_import_is_an_unavailable_oracle(tools, tmp_path, fi
 
 def test_close_removes_the_reference_from_the_design(tools, cube_step):
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, cube_step)
         feature = oracle.feature
         assert feature is not None, "the import did not report its timeline id"
@@ -388,7 +390,7 @@ def test_close_removes_the_reference_from_the_design(tools, cube_step):
 def test_a_closed_oracle_answers_nothing(tools, cube_step):
     """Both questions refuse once the reference is gone, without asking the engine at all."""
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, cube_step)
         assert oracle.edges(), "the edges should be readable while the reference is there"
         oracle.close()
@@ -402,7 +404,7 @@ def test_a_closed_oracle_answers_nothing(tools, cube_step):
 
 def test_closing_twice_does_not_raise(tools, cube_step):
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, cube_step)
         oracle.close()
         oracle.close()  # the component is already gone; deleting it again would be refused
@@ -411,7 +413,7 @@ def test_closing_twice_does_not_raise(tools, cube_step):
 
 def test_the_context_manager_closes_the_reference(tools, cube_step):
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, cube_step) as oracle:
             assert oracle.bodies
             assert eng.measure()["bodies"], "the reference should be in the design inside the block"
@@ -420,7 +422,7 @@ def test_the_context_manager_closes_the_reference(tools, cube_step):
 
 def test_the_context_manager_closes_even_when_the_block_raises(tools, cube_step):
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, cube_step)
         with pytest.raises(ZeroDivisionError), oracle:
             raise ZeroDivisionError("the caller blew up mid-inference")
@@ -429,7 +431,7 @@ def test_the_context_manager_closes_even_when_the_block_raises(tools, cube_step)
 
 def test_edges_are_measured_once_and_cached(tools, cube_step):
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, cube_step) as oracle:
             first = oracle.edges()
             calls = _count_calls(eng)
@@ -443,7 +445,7 @@ def test_edges_are_measured_once_and_cached(tools, cube_step):
 def test_shortfall_sees_what_a_body_fails_to_cover(tools, cube_step):
     """One reference body, exact numbers: a 30 mm box around the 10 mm cube covers all of it."""
     with Engine(tools.solidcraft_cli, [cube_step.parent]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, cube_step) as oracle:
             assert len(oracle.bodies) == 1
             reference = next(b for b in eng.measure()["bodies"] if b["name"] in oracle.bodies)
@@ -470,18 +472,31 @@ def test_shortfall_sees_what_a_body_fails_to_cover(tools, cube_step):
     assert leftover == pytest.approx(box - 1000.0, rel=1e-2), (leftover, box)
 
 
-def test_shortfall_refuses_a_multi_body_original(tools, sample_f3d, tmp_path):
+def _three_body_original() -> Path:
+    """`Caja parametrica v2`, whose STEP holds 3 bodies (Bottom, Top, Latch).
+
+    It used to be the public sample's: cadmpeg 0.6 exported 3 bodies for it, and 0.7 exports its one
+    finished solid, the other two having been consumed by a join.
+    """
+    path = Path(os.environ.get("F3D2SC_CORPUS", "~/.f3d2solidcraft/corpus/propios")).expanduser()
+    path = path / "Caja parametrica v2.f3d"
+    if not path.exists():
+        pytest.skip(f"private corpus file not found: {path}")
+    return path
+
+
+def test_shortfall_refuses_a_multi_body_original(tools, tmp_path):
     """Several reference bodies: there is no sound one-body comparison, so it refuses to make one.
 
-    The public sample's STEP holds 3 bodies. Taking the reference body a candidate covers best — what
+    This design's STEP holds 3 bodies. Taking the reference body a candidate covers best — what
     this used to do — lets a candidate that covers body 2 and ignores body 1 read as `missing ≈ 0` and
     be accepted as an earlier step of the original. Four files of the private corpus have 2 to 10
     bodies, so the unsound reading was reachable. `overlap` still answers: it sums over every
     reference body and needs no pairing.
     """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             assert len(oracle.bodies) == 3, oracle.bodies
             eng.execute("solid.box", {"length": 4, "width": 4, "height": 4, "body_name": "probe"})
@@ -492,15 +507,11 @@ def test_shortfall_refuses_a_multi_body_original(tools, sample_f3d, tmp_path):
 
 
 @pytest.fixture
-def three_body_reference(tools, sample_f3d, tmp_path):
-    """The public sample's 3-body STEP as a reference, with each body's measured box.
-
-    Its bodies: #1 x 25..75 / y -25..25 / z 0..50, #2 x -49.87..50.13 / y -40.32..-25.32 / z 0..50,
-    #3 x -75..75 / y -40.32..40 / z -10..50. Only #3's box encloses the other two.
-    """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+def three_body_reference(tools, tmp_path):
+    """A 3-body STEP as a reference (`_three_body_original`), with each body's measured box."""
+    step = original_step(tools.cadmpeg, _three_body_original(), tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             assert len(oracle.bodies) == 3, oracle.bodies
             boxes = {b["name"]: b["bbox"] for b in eng.measure()["bodies"] if b["name"] in oracle.bodies}
@@ -602,9 +613,9 @@ def test_the_reference_reading_is_what_opening_the_step_gives(tools, sample_f3d,
     the same measurement, or the verification would be comparing against something else — asserted
     here on the sample, and measured over all twelve files in spec §62.
     """
-    step, _warnings = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         oracle = Oracle.open(eng, step)
         reading = oracle.measured()
         assert oracle.measured() is reading  # read once, then cached
@@ -629,7 +640,7 @@ def test_an_open_reference_body_has_no_volume_and_the_oracle_says_so(tools):
     measurement that `volumes` reads is a real one.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 10, "width": 10, "height": 10, "body_name": "closed"})
         eng.batch(
             [
@@ -704,7 +715,7 @@ def test_the_spacing_changes_nothing_on_solidcore(tools):
     and says so, and a second sampling has nothing to add (spec section 147).
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.execute("solid.box", {"length": 20, "width": 10, "height": 5, "corner": [0, 0, 0]})
         eng.execute("solid.box", {"length": 20, "width": 10, "height": 5, "corner": [10, 0, 0]})
         a, b = eng.body_names()[:2]

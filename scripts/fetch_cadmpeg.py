@@ -22,13 +22,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = "0.6.11"
+VERSION = "0.7.18"
 BASE = f"https://github.com/cadmpeg/cadmpeg/releases/download/v{VERSION}"
 SHA256 = {
-    "cadmpeg-x86_64-pc-windows-msvc.zip": "4e1ec1f697b089f7ea9a8f8637e1242607b172f502333569a794a8191ecb47f1",
-    "cadmpeg-aarch64-apple-darwin.tar.xz": "71b9ba0b224977774e09f5d1374219623401e13c01f695b341dae6de673c0ee6",
-    "cadmpeg-x86_64-apple-darwin.tar.xz": "304a6ca4de389a8935601a3a43312eaca8e29b7ec2314e44a8d63de6f6e1123e",
-    "cadmpeg-x86_64-unknown-linux-gnu.tar.xz": "cdc95d3e6f07944f8a9a80c99259bd957d5afeecd4337d1a80ed6659e37a3abd",
+    "cadmpeg-x86_64-pc-windows-msvc.zip": "77599ab896bd7ebb8c2bc3ccb1734517b22a572bd5cc1f8c2b627cd42ec61c08",
+    "cadmpeg-aarch64-apple-darwin.tar.xz": "4e9248b2c85dabed6e08a8d2e135066ce961a668ce3803f91fdf9da175f1618b",
+    "cadmpeg-x86_64-apple-darwin.tar.xz": "8a3159d22311bf3c93d674c50069c320fc40dc0d558fd9e3bb04b2bb4fb40bde",
+    "cadmpeg-x86_64-unknown-linux-gnu.tar.xz": "acf80de78bcf58bc7c953d5e0e7f23372062341a6c3d1871b3b991d2866c09a4",
 }
 DEFAULT_DEST = Path(__file__).resolve().parents[1] / "src/f3d2solidcraft_app/resources/bin"
 #: Seconds a connection may stay silent (connecting, or between two reads) before the download stops.

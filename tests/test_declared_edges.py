@@ -33,7 +33,7 @@ def _build_body(ctx, extrude_ordinal: int):
 
 
 def test_the_reader_takes_the_points_only_when_the_file_gives_them_all(corpus_design):
-    """What the file says, pinned: five edge operations, every one with all of its points.
+    """What the file says, pinned: seven edge operations, every one with all of its points.
 
     Re-measured on cadmpeg 0.6.11. Under 0.6.8 the two chamfers were `historical_partial` — the file
     resolved some of their edges and not the rest — and carried **no** points, because a partial
@@ -51,6 +51,9 @@ def test_the_reader_takes_the_points_only_when_the_file_gives_them_all(corpus_de
         4: 8,
         9: 4,
         10: 8,
+        # two more under CADIR 11, `Chamfer Fillet` (IR 10 did not read them as edge operations)
+        48: 8,
+        49: 8,
         50: 1,
     }
     # The count the file states and the points it gives are the same edges, where it gives any.
@@ -63,18 +66,17 @@ def test_a_fillet_whose_edges_the_file_names_is_built_from_them(corpus_ctx):
     """`Fillet 3` at ordinal 3: four edges, read and applied, with no oracle in the context.
 
     `corpus_ctx` has no oracle at all, which is the point — this path asks for none. The body comes
-    from the extrude at ordinal 2, which declares no output of its own, so nothing maps it to a
-    Fusion id and this used to end with "its body was not rebuilt natively".
+    from the extrude at ordinal 2. Under IR 10 it declared no output, so nothing mapped it to a Fusion
+    id and the context kept it as an orphan; CADIR 11's states give its output, so it is bound.
     """
     with corpus_ctx(CAJA) as ctx:
         assert ctx.oracle is None
         add_parameters(ctx)
         ops = _edge_ops(ctx.design)
         extrude = _build_body(ctx, 2)
-        # The extrude declares no output, so its body is an orphan the context keeps.
-        assert extrude.outputs == ()
-        assert len(ctx.orphan_bodies) == 1
-        before = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == ctx.orphan_bodies[0])
+        assert len(extrude.outputs) == 1 and not ctx.orphan_bodies
+        name = ctx.body_names[extrude.outputs[0]]
+        before = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == name)
         said = MAPPERS["Fillet"](ops[3], ctx)
         assert said == ["4 edges read from the file, with a point inside each one"], said
         after = next(b for b in ctx.engine.measure()["bodies"] if b["name"] == before["name"])
@@ -187,3 +189,40 @@ def test_points_the_body_has_no_edge_at_are_refused_and_said_so(corpus_ctx):
         )
         with pytest.raises(Unsupported, match="the edges the file names were refused: .*no edge at"):
             MAPPERS["Fillet"](moved, ctx)
+
+
+def test_a_size_the_engine_refuses_on_every_edge_is_not_called_a_different_body(tools, tmp_path, monkeypatch):
+    """Read on a private design: one edge, a point right on it, and a round the engine finds "larger
+    than the faces beside its edges allow". Refused alone as well, which says nothing about the
+    body: the engine's reason is passed on instead of "this is not the body Fusion rounded". The
+    refusal is the design's, replayed here by the engine's own exception."""
+    from f3d2solidcraft.engine import CommandRefused, Engine
+    from f3d2solidcraft.mappers import Context
+    from f3d2solidcraft.mappers import edges as edges_module
+    from f3d2solidcraft.model import Design, EdgeOp, Feature
+
+    def refused(*args, **kwargs):
+        raise CommandRefused("solid.fillet", "the fillet is larger than the faces beside its edges allow")
+
+    monkeypatch.setattr(edges_module, "_apply", refused)
+    op = EdgeOp(kind="fillet", value=1.0, edge_count=1, edge_points=((5.0, 0.0, 0.0),))
+    fillet = Feature(
+        ordinal=1,
+        name="Fillet1",
+        tag="Fillet",
+        definition_kind="fillet",
+        suppressed=False,
+        outputs=("b",),
+        edge_op=op,
+    )
+    design = Design(source="", parameters=[], sketches={}, features=[fillet], bodies=[])
+    with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
+        eng.new_design()
+        body = eng.execute("solid.box", {"length": "10 mm", "width": "10 mm", "height": "10 mm"})[
+            "created_bodies"
+        ][0]
+        ctx = Context(eng, design, {}, {}, {}, {"b": body}, {})
+        built, why = edges_module._declared(fillet, ctx)
+    assert built is None
+    assert "not the body Fusion rounded" not in why
+    assert "refuses each of the 1 point(s) on its own as well" in why

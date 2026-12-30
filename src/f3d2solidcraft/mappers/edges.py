@@ -34,10 +34,10 @@ from __future__ import annotations
 import math
 from itertools import combinations
 
-from f3d2solidcraft.engine import CommandRefused, EngineError, rolled_back
+from f3d2solidcraft.engine import CommandRefused, EngineError, roll_back, rolled_back
 from f3d2solidcraft.mappers import Context, Unsupported, definition, register
 from f3d2solidcraft.mappers.components import placed_point
-from f3d2solidcraft.mappers.params import follows
+from f3d2solidcraft.mappers.params import follows, named_length
 from f3d2solidcraft.model import Feature
 from f3d2solidcraft.oracle import (
     OracleUnavailable,
@@ -83,12 +83,28 @@ def _body_for(feature: Feature, ctx: Context) -> str:
     raise Unsupported("its body was not rebuilt natively")
 
 
-def _apply(ctx: Context, feature: Feature, body: str, points: list) -> None:
+def _apply(ctx: Context, feature: Feature, body: str, points: list, flip: bool | None = None) -> None:
     op = feature.edge_op
     params = {"edges": list(points), "body": body}
+    if op.distance2 is not None:
+        first = named_length(ctx, op.value_param, op.value) or follows(
+            ctx, feature, "Distance", op.value, "mm"
+        )
+        second = named_length(ctx, op.distance2_param, op.distance2)
+        ctx.engine.execute(
+            "solid.chamfer",
+            {
+                **params,
+                "distance": first or f"{op.value} mm",
+                "distance2": second or f"{op.distance2} mm",
+                "flip": op.flip if flip is None else flip,
+            },
+        )
+        return
     if op.kind == "fillet":
-        radius = follows(ctx, feature, "Radius", op.value, "mm") or f"{op.value} mm"
-        ctx.engine.execute("solid.fillet", {**params, "radius": radius})
+        role, how = ("ChordLen", {"type": "chord"}) if op.chord else ("Radius", {})
+        size = follows(ctx, feature, role, op.value, "mm") or f"{op.value} mm"
+        ctx.engine.execute("solid.fillet", {**params, "radius": size, **how})
         return
     if op.angle_rad is not None:
         # angle_rad is an angle in radians, not a second distance: not mapped in M1.
@@ -284,6 +300,11 @@ def _one_at_a_time(feature: Feature, ctx: Context, body: str) -> str:
             # inference below no longer has. A wall clock charged it before (spec section 130).
             if ctx.oracle is not None:
                 ctx.oracle.charge()
+    if placed == 0:
+        # Every point refused alone too is no evidence about the body: a round too big for the faces
+        # beside its edge is refused the same way on the right body (read on a private design, a
+        # point right on the edge Fusion rounded). The engine's own reason above is what is known.
+        return f"; the engine refuses each of the {len(points)} point(s) on its own as well"
     if placed == len(points):
         return (
             f"; the engine places each of the {len(points)} points the file names on its own and "
@@ -313,6 +334,11 @@ def _declared(feature: Feature, ctx: Context) -> tuple[list[str] | None, str | N
     op = feature.edge_op
     if not op.edge_points or op.angle_rad is not None:
         return None, None
+    if op.edge_radii:
+        return _declared_radii(feature, ctx)
+    per_body = _per_body(feature, ctx)
+    if per_body is not None:
+        return _declared_across(feature, ctx, per_body)
     body = _body_for(feature, ctx)
     depth = ctx.engine.undo_depth()
     try:
@@ -322,6 +348,118 @@ def _declared(feature: Feature, ctx: Context) -> tuple[list[str] | None, str | N
             pass
         return None, f"{exc}{_one_at_a_time(feature, ctx, body)}"
     return [f"{len(op.edge_points)} edges read from the file, with a point inside each one"], None
+
+
+# How near two edges' ends are the same corner, and an edge's middle the file's point on it, in mm.
+MEETING = 1e-4
+
+
+def _declared_radii(feature: Feature, ctx: Context) -> tuple[list[str] | None, str | None]:
+    """One fillet that gives each edge its own radius (`edge_radii`), as Fusion's sets of edges do.
+
+    One command and not one per radius: where edges of two radii meet, what is rounded first changes
+    the corner. The engine takes exactly the edges it is given then, and the file names every one.
+    """
+    op = feature.edge_op
+    if len(set(op.edge_bodies)) > 1:
+        raise Unsupported(f"a fillet of several radii on {len(set(op.edge_bodies))} bodies at once")
+    radii = [named_length(ctx, name, size) or f"{size} mm" for size, name in op.edge_radii]
+    points = [list(placed_point(ctx, point)) for point in op.edge_points]
+    body = _body_for(feature, ctx)
+    read = f"{len(radii)} edges read from the file, each with its own of {len(set(op.edge_radii))} radii"
+    try:
+        _round(ctx, body, points, radii, [range(len(points))])
+        return [read], None
+    except CommandRefused as exc:
+        refused = str(exc)
+    runs = _runs(ctx, body, points)
+    corners = [r for r in runs if len(r) > 1]
+    single = [i for r in runs if len(r) == 1 for i in r]
+    if not corners or len(corners) + bool(single) < 2:
+        return None, refused
+    try:
+        _round(ctx, body, points, radii, [*corners, *([single] if single else [])])
+    except CommandRefused as exc:
+        return None, f"{refused}; the edges that meet rounded first, then the others: {exc}"
+    said = (
+        f"built as {len(corners) + bool(single)} fillets, the edges that meet at a corner first: "
+        f"all in one was refused ({refused})"
+    )
+    return [read, said], None
+
+
+def _round(ctx: Context, body: str, points: list, radii: list[str], groups: list) -> None:
+    """One fillet for each group of edges, all or none."""
+    depth, timeline = ctx.engine.undo_depth(), ctx.engine.timeline_ids()
+    try:
+        for group in groups:
+            sizes = [radii[i] for i in group]
+            several = {"edge_radii": sizes} if len(set(sizes)) > 1 else {}
+            edges = {"edges": [points[i] for i in group], "body": body, "tangent_chain": False}
+            ctx.engine.execute("solid.fillet", {**edges, "radius": sizes[0], **several})
+    except CommandRefused:
+        roll_back(ctx.engine, depth, timeline)
+        raise
+
+
+def _runs(ctx: Context, body: str, points: list) -> list[list[int]]:
+    """The picked edges as runs that meet end to end, by their ends on the rebuilt body.
+
+    Two edges a hair apart are two runs: read on a private design, a wall set back by less than a
+    round's radius, where the engine refuses both edges in one fillet and takes them one run after
+    the other, for the volume and the face count of Fusion's own body.
+    """
+    drawn = ctx.engine.topology_of(body).get("edges") or []
+    ends = []
+    for point in points:
+        edge = min(drawn, key=lambda e: math.dist(e["mid"], point), default=None)
+        if edge is None or math.dist(edge["mid"], point) > MEETING:
+            return []
+        ends.append((edge["start"], edge["end"]))
+    runs: list[list[int]] = []
+    for i, own in enumerate(ends):
+        touching = [
+            r for r in runs if any(math.dist(a, b) <= MEETING for j in r for a in own for b in ends[j])
+        ]
+        runs = [r for r in runs if r not in touching] + [sorted(sum(touching, [i]))]
+    return runs
+
+
+def _per_body(feature: Feature, ctx: Context) -> dict[str, list[list[float]]] | None:
+    """The file's edge points by the rebuilt body each lies on, when they lie on more than one.
+
+    `solid.fillet` and `solid.chamfer` work on one body, and Fusion rounds edges of several bodies
+    in one feature: read on a private design, a fillet of 16 edges, 8 on each of two bodies, the
+    engine placing the 8 of the body it was given. None for a set on one body, or when the file
+    does not say for every edge, or a body is not rebuilt: the one-body path stands then.
+    """
+    op = feature.edge_op
+    if len(op.edge_bodies) != len(op.edge_points) or len(set(op.edge_bodies)) < 2:
+        return None
+    names = [ctx.body_names.get(body) for body in op.edge_bodies]
+    if not all(names):
+        return None
+    grouped: dict[str, list[list[float]]] = {}
+    for name, point in zip(names, op.edge_points, strict=True):
+        grouped.setdefault(name, []).append(list(placed_point(ctx, point)))
+    return grouped
+
+
+def _declared_across(
+    feature: Feature, ctx: Context, per_body: dict[str, list[list[float]]]
+) -> tuple[list[str] | None, str | None]:
+    """One command per body, all or none: a refusal on any body undoes the others."""
+    depth, timeline = ctx.engine.undo_depth(), ctx.engine.timeline_ids()
+    for body, points in per_body.items():
+        try:
+            _apply(ctx, feature, body, points)
+        except CommandRefused as exc:
+            roll_back(ctx.engine, depth, timeline)
+            return None, f"{exc} (on {body!r}, one of the {len(per_body)} bodies the file's edges lie on)"
+    counts = ", ".join(f"{len(points)} on {body!r}" for body, points in per_body.items())
+    return [
+        f"{len(feature.edge_op.edge_points)} edges read from the file, with a point inside each one: {counts}"
+    ], None
 
 
 def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:
@@ -341,6 +479,8 @@ def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list
     op = feature.edge_op
     if op is None:
         raise Unsupported("the file does not give a single constant size for this feature")
+    if op.distance2 is not None:
+        return _two_distances(feature, ctx)
     read, refused = _declared(feature, ctx)
     if read is not None:
         return read
@@ -351,6 +491,92 @@ def _map_edge_op(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list
         return _inferred(feature, ctx)
     except Unsupported as exc:
         raise Unsupported(f"{exc}{because}", bodies=exc.bodies) from None
+
+
+def _two_distances(feature: Feature, ctx: Context) -> tuple[str, list[str]]:
+    """A chamfer with two distances, on the edges the file names, the face order measured per edge.
+
+    The distances and the edges are the file's, but which of an edge's two faces takes the first
+    distance is each kernel's own convention: Fusion's `flip` follows its edge orientation and
+    SolidCraft's "the face facing up most", so one `flip` does not say it for every edge. Measured on
+    a private design: of the four edges of a 5 and 10 mm chamfer, SolidCraft took two only unflipped
+    and two only flipped, and refused all four in one command either way.
+
+    So each edge is tried on its own in both orders, measured against the original and undone, and
+    keeps the first order that cuts nothing the original has. The edges are then built in one
+    command per order, and the whole is measured once more: it must cut nothing the original has
+    and take away material the original lacks. Not all of it: the original is the finished part,
+    and what later features take away is still on this body. `inferred`, never `exact`: the order is measured, not read.
+    """
+    op = feature.edge_op
+    oracle = ctx.oracle
+    if not op.edge_points:
+        raise Unsupported("a two-distance chamfer whose edges the file does not give a point for")
+    if oracle is None:
+        raise Unsupported(
+            "which face takes which distance of this chamfer is not in the file, and there is no "
+            "original to measure it against"
+        )
+    body = _body_for(feature, ctx)
+    points = [list(placed_point(ctx, point)) for point in op.edge_points]
+    if oracle.questions_left() < 2 * len(points) + 2:
+        raise Unsupported(out_of_budget(oracle))
+    try:
+        reference = oracle.standing_for(body, declared_reference(ctx.design, feature, oracle.bodies))
+        before = oracle.shortfall(body, reference)
+        orders: dict[bool, list[list[float]]] = {}
+        for number, point in enumerate(points):
+            readings = []
+            for flip in (op.flip, not op.flip):
+                reading = _flip_trial(ctx, feature, body, point, flip, reference)
+                readings.append(f"flip {flip}: {reading}")
+                if isinstance(reading, tuple) and reading[0] <= before[0] + noise(before[0]):
+                    orders.setdefault(flip, []).append(point)
+                    break
+            else:
+                raise Unsupported(
+                    f"neither face order fits edge {number} of this two-distance chamfer: "
+                    + "; ".join(str(r) for r in readings)
+                )
+        depth = ctx.engine.undo_depth()
+        for flip, edges in orders.items():
+            _apply(ctx, feature, body, edges, flip)
+        uncovered, leftover = oracle.shortfall(body, reference)
+    except OracleUnavailable as exc:
+        raise _unmeasurable(exc) from None
+    if uncovered > before[0] + noise(before[0]) or leftover >= before[1] - noise(before[1]):
+        with rolled_back(ctx.engine, depth):
+            pass
+        raise Unsupported(
+            f"each edge of this two-distance chamfer fits the original on its own, and together they "
+            f"leave {uncovered:.3f} mm³ uncovered and {leftover:.3f} mm³ extra"
+        )
+    split = ", ".join(f"{len(edges)} with flip {flip}" for flip, edges in orders.items())
+    measured = (
+        f"two-distance chamfer on {len(points)} edges read from the file, face order measured per "
+        f"edge against the original: {split}"
+    )
+    return "inferred", [measured]
+
+
+def _flip_trial(
+    ctx: Context, feature: Feature, body: str, point: list[float], flip: bool, reference: str
+) -> tuple[float, float] | str:
+    """One edge chamfered in one face order, measured against the original and undone.
+
+    The reading, or the engine's refusal as text. One unit of budget, charged here when the engine
+    refused and the oracle was asked nothing.
+    """
+    depth, asked = ctx.engine.undo_depth(), ctx.oracle.asked
+    try:
+        with rolled_back(ctx.engine, depth):
+            _apply(ctx, feature, body, [point], flip)
+            return ctx.oracle.shortfall(body, reference)
+    except CommandRefused as exc:
+        return f"refused ({exc})"
+    finally:
+        if ctx.oracle.asked == asked:
+            ctx.oracle.charge()
 
 
 def _inferred(feature: Feature, ctx: Context) -> tuple[str, list[str]] | list[str]:

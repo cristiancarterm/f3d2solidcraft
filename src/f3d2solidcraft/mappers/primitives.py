@@ -52,6 +52,39 @@ def _placement(box: dict, radius: float, height: float) -> tuple[str, list[float
     return None
 
 
+def _placed(feature: Feature, ctx: Context, solid: dict) -> tuple[str, list[str]]:
+    """A cylinder whose placement the file resolves (CADIR 11): built there, on its parameters.
+
+    Nothing is measured: the base, the axis and the size are the file's, so it is `exact`. Its
+    radius follows the parameter the file binds, halved when the file binds the diameter.
+    """
+    if solid.get("op") != "new_body":
+        raise Unsupported(f"a primitive that does `{solid.get('op')}` to other bodies is not mapped yet")
+    radius_param, height_param = solid.get("radius_parameter"), solid.get("height_parameter")
+    radius = f"{solid['radius']} mm"
+    if radius_param in ctx.param_names:
+        radius = (
+            f"({ctx.param_names[radius_param]}) / 2"
+            if solid.get("diameter")
+            else ctx.param_names[radius_param]
+        )
+    height = ctx.param_names.get(height_param, f"{solid['height']} mm")
+    params = {
+        "radius": radius,
+        "height": height,
+        "base": solid["base"],
+        "axis": solid["axis"],
+        "name": feature.name,
+    }
+    out = ctx.engine.execute("solid.cylinder", params)
+    built = (out.get("created_bodies") or [None])[0]
+    if built is None:
+        raise Unsupported("the engine built no body for this primitive")
+    for key in feature.outputs:
+        ctx.body_names[key] = built
+    return "exact", []
+
+
 @register("CylinderPrimitive")
 @definition("primitive")
 def map_primitive(feature: Feature, ctx: Context) -> tuple[str, list[str]]:
@@ -80,6 +113,8 @@ def map_primitive(feature: Feature, ctx: Context) -> tuple[str, list[str]]:
     radius, height, angle = solid.get("radius"), solid.get("height"), solid.get("angle")
     if radius is None or height is None or radius <= 0.0 or height <= 0.0:
         raise Unsupported("the primitive carries no usable radius and height")
+    if solid.get("base") is not None and solid.get("axis") is not None:
+        return _placed(feature, ctx, solid)
     if angle is not None and abs(angle - FULL_TURN) > ROUND:
         raise Unsupported(
             f"a cylinder swept {math.degrees(angle):.6g}° instead of a full turn has no primitive here"

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from f3d2solidcraft import choices
 from f3d2solidcraft.engine import CommandRefused, Engine, EngineError, roll_back
 from f3d2solidcraft.mappers import BY_DEFINITION, MAPPERS, Context, NoGeometry, Unsupported
 from f3d2solidcraft.mappers.components import (
@@ -13,8 +14,10 @@ from f3d2solidcraft.mappers.components import (
     activate,
     activate_holder,
     activate_owner,
+    apply_placements,
     create_components,
 )
+from f3d2solidcraft.mappers.outputs import whole_outputs
 from f3d2solidcraft.mappers.params import add_parameters
 from f3d2solidcraft.mappers.sketch import build_sketch, dimension_report
 from f3d2solidcraft.model import Design, Feature
@@ -188,8 +191,20 @@ CONSTRUCTION = frozenset({"WorkPlane", "PlanoDeObra", "WorkAxis"})
 
 
 def _suspect(f: Feature, ctx: Context) -> tuple[str, ...]:
-    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid."""
-    return () if f.tag in CONSTRUCTION else _standing(ctx)
+    """The bodies a failure of `f` puts in doubt, which is none when `f` cannot hold a solid.
+
+    Nor when it moves components (`ASSEMBLY_MOTION`): a joint or a captured position changes no body,
+    and the replay places the components from the placements the file resolves. Read on a public
+    design whose opaque joints condemned six later features that build on bodies they never touched.
+    Nor when the file holds the state after it and that state changes no body (`outputs_known`).
+    """
+    known_idle = f.outputs_known and not f.outputs
+    return () if known_idle or f.tag in CONSTRUCTION or f.tag in ASSEMBLY_MOTION else _standing(ctx)
+
+
+# The Fusion labels of the features that move components: a joint (`Assemble`, as cadmpeg tags it)
+# and a captured position. Components stay where they were modelled until the first of them.
+ASSEMBLY_MOTION = ("Assemble", "Position", "Joint", "AsBuiltJoint")
 
 
 def replay(
@@ -197,13 +212,17 @@ def replay(
     engine: Engine,
     oracle: Oracle | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
 ) -> tuple[ReplayResult, Context]:
-    ctx = Context(engine, design, {}, {}, {}, {}, {}, oracle=oracle)
+    ctx = Context(engine, design, {}, {}, {}, {}, {}, oracle=oracle, max_regions=max_regions)
     parameter_warnings = add_parameters(ctx)
     component_warnings = create_components(ctx)
     fallback: set[str] = set()
     reports: list[FeatureReport] = []
     ordered = sorted(design.features, key=lambda f: f.ordinal)
+    # The item of the last feature rebuilt and the timeline before it: what it added is read off the
+    # next feature's timeline, which is read anyway, rather than at the cost of a call of its own.
+    built: tuple[int, set[int]] | None = None
     for index, f in enumerate(ordered, start=1):
         # Told before the feature runs, so a reader sees which one a long step is stuck on.
         if progress is not None:
@@ -219,6 +238,8 @@ def replay(
             fallback.update(f.outputs)
             report("fallback", "builds on a body that is already a fallback import")
             continue
+        if f.tag in ASSEMBLY_MOTION:
+            component_warnings += apply_placements(ctx)
         component_warnings += activate_owner(f, ctx)
         mapper, routed = _mapper_for(f)
         if mapper is None:
@@ -228,37 +249,65 @@ def replay(
             continue
         start = engine.undo_depth()
         timeline = engine.timeline_ids()  # the undo stack caps at 200; this is what says what is there
+        if built is not None:
+            ctx.timeline_of[built[0]] = tuple(i for i in timeline if i not in built[1])
+            built = None
         saved = [dict(m) for m in _maps(ctx)]
         # The bodies this failure condemns: the feature's own outputs, or the ones a mapper names
         # when the feature records none of its own (see `Unsupported.bodies`). Without them a
         # feature that names no body would be refused and its material simply lost: nothing would
         # be marked for the fallback to bring back from the original.
         condemned: tuple[str, ...] = tuple(f.outputs)
-        try:
-            status, warnings = _returned(mapper(f, ctx))
-        except EngineError as exc:
-            if not isinstance(exc, CommandRefused):
-                raise  # the engine died or hung: nothing left to roll back into
-            detail = f"refused by SolidCraft: {exc}"
-        except NoGeometry as exc:
-            # Nothing to rebuild and nothing wrong: it condemns no body and counts as no failure.
-            report("skipped", str(exc))
+        standing = choices.standing(ctx)
+        # What this feature builds on may have been built another way: each is tried before giving up.
+        others = [(c, c.at) for c in choices.concerned(ctx, f)] if ctx.choices else []
+        unnamed = ctx.orphan_bodies
+        while True:
+            refused = True
+            try:
+                status, warnings = _returned(mapper(f, ctx))
+                spare = () if ctx.orphan_bodies is unnamed else ctx.orphan_bodies
+                warnings = warnings + whole_outputs(f, ctx, spare)
+            except EngineError as exc:
+                if not isinstance(exc, CommandRefused):
+                    raise  # the engine died or hung: nothing left to roll back into
+                detail = f"refused by SolidCraft: {exc}"
+            except NoGeometry as exc:
+                # Nothing to rebuild and nothing wrong: it condemns no body and counts as no failure.
+                report("skipped", str(exc))
+                break
+            except Unsupported as exc:
+                detail = f"not mapped: {exc}"
+                condemned = condemned or exc.bodies
+            except Exception as exc:  # noqa: BLE001  (a mapper bug on unexpected data must not abort the run)
+                detail = f"internal mapper error: {type(exc).__name__}: {exc}"
+                refused = False
+            else:
+                choices.trace(ctx, f, standing)
+                report(status, warnings=routed + warnings)
+                built = (f.item, set(timeline)) if f.item is not None else None
+                break
+            roll_back(engine, start, timeline)
+            _put_back(ctx, saved)
+            while refused and others and not choices.next_way(ctx, others[-1][0]):
+                choices.take(ctx, *others.pop())
+            if refused and others:
+                start = engine.undo_depth()
+                continue
+            condemned = condemned or _suspect(f, ctx)
+            fallback.update(condemned)
+            report("fallback" if condemned else "failed", detail, routed)
+            break
+    if built is not None:
+        ctx.timeline_of[built[0]] = tuple(i for i in engine.timeline_ids() if i not in built[1])
+    component_warnings += apply_placements(ctx)
+    for ordinal, (held, said) in choices.settle(ctx, fallback).items():
+        row = next(r for r in reports if r.ordinal == ordinal)
+        if held:
+            row.warnings.append(said)
             continue
-        except Unsupported as exc:
-            detail = f"not mapped: {exc}"
-            condemned = condemned or exc.bodies
-        except Exception as exc:  # noqa: BLE001  (a mapper bug on unexpected data must not abort the run)
-            detail = f"internal mapper error: {type(exc).__name__}: {exc}"
-        else:
-            report(status, warnings=routed + warnings)
-            continue
-        roll_back(engine, start, timeline)
-        for live, copy in zip(_maps(ctx), saved):
-            live.clear()
-            live.update(copy)
-        condemned = condemned or _suspect(f, ctx)
-        fallback.update(condemned)
-        report("fallback" if condemned else "failed", detail, routed)
+        row.status, row.detail = "fallback", f"not mapped: {said}"
+        fallback.update(*(c.bodies for c in ctx.choices if c.feature.ordinal == ordinal))
     sketches = _unnamed_sketches(ctx)
     # A visible body no feature produced natively (e.g. a file with bodies but no timeline) only
     # exists as B-rep: it comes back through the fallback import like any other.
@@ -309,10 +358,12 @@ def _unnamed_sketches(ctx: Context) -> list[SketchReport]:
         warnings += activate_holder([sketch_id], f"sketch {handle}", ctx)
         start = ctx.engine.undo_depth()
         timeline = ctx.engine.timeline_ids()
+        saved = [dict(m) for m in _maps(ctx)]
         try:
             built = build_sketch(sketch, None, ctx)
         except (Unsupported, CommandRefused) as exc:
             roll_back(ctx.engine, start, timeline)
+            _put_back(ctx, saved)
             detail = f"not built: {exc}" if isinstance(exc, Unsupported) else f"refused by SolidCraft: {exc}"
             reports.append(SketchReport(handle, "failed", detail))
             continue
@@ -331,6 +382,22 @@ def _maps(ctx: Context) -> list[dict]:
     """The maps a mapper may fill; replay snapshots and restores them on rollback.
 
     `ctx.dimensions` among them: a sketch rolled back is not in the saved design, so its dimensions
-    must not be reported as arrived (`dimension_report` counts them as `sketch not built`).
+    must not be reported as arrived (`dimension_report` counts them as `sketch not built`). And
+    `ctx.levels`: a level measured for a sketch that was rolled back is gone with it, and the next
+    sketch on the same face would name a parameter the design has not.
     """
-    return [ctx.param_names, ctx.sketch_names, ctx.curve_ids, ctx.body_names, ctx.dimensions]
+    return [
+        ctx.param_names,
+        ctx.sketch_names,
+        ctx.curve_ids,
+        ctx.body_names,
+        ctx.dimensions,
+        ctx.levels,
+        ctx.readings,
+    ]
+
+
+def _put_back(ctx: Context, saved: list[dict]) -> None:
+    for live, copy in zip(_maps(ctx), saved):
+        live.clear()
+        live.update(copy)

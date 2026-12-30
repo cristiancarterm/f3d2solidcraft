@@ -41,9 +41,14 @@ def _source(filename: str) -> Path:
     pytest.skip(f"private corpus file missing: {filename}")
 
 
-def _sketch_of(design, feature_name: str):
-    feature = next(f for f in design.features if f.name == feature_name)
+def _sketch_at(design, ordinal: int):
+    """A sketch by its feature's ordinal: CADIR 11 gives the user's names, which repeat across components."""
+    feature = next(f for f in design.features if f.ordinal == ordinal)
     return design.sketches[feature.sketch]
+
+
+# IR 10's `Sketch 8`, `Sketch 9`, `Sketch 5` and `Sketch 10` of Caja, by ordinal and by stored name.
+LATCH_BAR, LATCH_FRAME, LATCH_FRAME_2, LATCH_FRAME_BALL = 43, 29, 40, 31
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +68,7 @@ def converted(tools, tmp_path_factory):
             out, report_path = folder / "out.solidcraft", folder / "out.report.json"
             code = main(["convert", str(source), "-o", str(out), "--report", str(report_path)])
             with Engine(tools.solidcraft_cli, [folder]) as eng:
-                eng.call("open", {"path": str(out)})
+                eng.open(out)
                 inspected = eng.call("inspect_design", {"measure": False, "sketches": True})
                 listed = eng.execute("parameters.list", {"filter": "all"})["parameters"]
             sketches = {s["name"]: s for s in inspected.get("sketches") or []}
@@ -95,11 +100,11 @@ def test_a_dimension_added_after_later_features_belongs_to_the_sketch_its_owner_
     `Sketch 9`, `Sketch 5` and `Sketch 10`. `Sketch 8` keeps only its own, `d245`."""
     design = corpus_design("Caja parametrica v2.f3d")
     misplaced = {f"d{n}" for n in range(220, 229)}
-    sketch_8 = _sketch_of(design, "Sketch 8")
+    sketch_8 = _sketch_at(design, LATCH_BAR)
     assert {p.name for p in sketch_8.dimensions} == {"d245"}
-    assert {p.name for p in _sketch_of(design, "Sketch 9").dimensions} == {"d220", "d221", "d222", "d223"}
-    assert {p.name for p in _sketch_of(design, "Sketch 5").dimensions} == {"d224", "d225", "d226", "d227"}
-    assert {p.name for p in _sketch_of(design, "Sketch 10").dimensions} == {"d228"}
+    assert {p.name for p in _sketch_at(design, LATCH_FRAME).dimensions} == {"d220", "d221", "d222", "d223"}
+    assert {p.name for p in _sketch_at(design, LATCH_FRAME_2).dimensions} == {"d224", "d225", "d226", "d227"}
+    assert {p.name for p in _sketch_at(design, LATCH_FRAME_BALL).dimensions} == {"d228"}
     assert not misplaced & {d.parameter for d in sketch_8.typed_dimensions}
 
 
@@ -136,13 +141,14 @@ def test_the_caja_dimensions_land_on_their_own_sketches(converted):
     ezf3d used to give it; those reach `Sketch 9`, `Sketch 5` and `Sketch 10`."""
     code, report, sketches, parameters = converted("Caja parametrica v2.f3d")
     assert code == 0 and report["verification"]["ok"] is True
-    assert _expressions(parameters, sketches["Sketch 8"]) == ["Tolerance"]
-    assert len(_driving(sketches["Sketch 8"])) == 1
-    for name in ("Sketch 9", "Sketch 5"):
+    # The saved sketches carry the user's names; the repeated one is numbered.
+    assert _expressions(parameters, sketches["Latch Bar Profile"]) == ["Tolerance"]
+    assert len(_driving(sketches["Latch Bar Profile"])) == 1
+    for name in ("Latch Frame Profile", "Latch Frame Profile (2)"):
         assert {"LatchDiameter", "LatchDiameter / 2", "LatchFrameOverhang"} <= set(
             _expressions(parameters, sketches[name])
         )
-    assert _expressions(parameters, sketches["Sketch 10"]) == ["LatchDiameter - 2.5 mm"]
+    assert _expressions(parameters, sketches["Latch Frame Ball Profile"]) == ["LatchDiameter - 2.5 mm"]
     assert all(s["status"] == "solved" for s in sketches.values())
 
 
@@ -151,12 +157,14 @@ def test_the_report_counts_the_dimensions_applied_and_the_ones_skipped_with_why(
     _code, report, sketches, _parameters = converted("Caja parametrica v2.f3d")
     dims = report["dimensions"]
     assert dims["fusion"] == dims["applied"] + dims["reference"] + dims["ambiguous"] + dims["skipped"]
-    assert dims["applied"] == sum(len(_driving(s)) for s in sketches.values())
+    # An offset is one dimension of the file's and one per curve of its chain here.
+    placed = [drawn for row in dims["sketches"] for drawn in row["placed"].values()]
+    assert dims["applied"] == len(placed)
+    assert sum(map(len, placed)) == sum(len(_driving(s)) for s in sketches.values())
     assert sum(dims["reasons"].values()) == dims["skipped"]
-    # Caja's offsets are the ones still left: `sketch.dimension` is not given an offset yet.
-    assert any("offset" in reason for reason in dims["reasons"]), dims["reasons"]
+    assert not any("offset" in reason for reason in dims["reasons"]), dims["reasons"]
     rows = {row["sketch"]: row for row in dims["sketches"]}
-    assert rows["Sketch 8"]["applied"] == 1
+    assert rows["Latch Bar Profile"]["applied"] == 1
 
 
 def _fusion_dimensions(design) -> dict[str, set[str]]:
@@ -170,14 +178,3 @@ def _fusion_dimensions(design) -> dict[str, set[str]]:
         names |= {p.name for p in sketch.dimensions if not p.role.startswith("C-Pattern")}
         out[sid] = names
     return out
-
-
-# --- the review fixes: nothing drives that was not read or checked ----------------------------------
-
-
-def _typed_entities(design, sketch_feature: str, parameter: str) -> list:
-    """The entities of the drawn sketch a typed dimension of this parameter measures, in its order."""
-    sketch = _sketch_of(design, sketch_feature)
-    record = next(d for d in sketch.typed_dimensions if d.parameter == parameter)
-    by_id = {e.id: e for e in sketch.entities}
-    return [by_id[x] for x in record.definition["entities"]]

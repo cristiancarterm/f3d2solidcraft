@@ -7,7 +7,7 @@ from collections import Counter
 
 from f3d2solidcraft.model import Design
 from f3d2solidcraft.replay import ReplayResult
-from f3d2solidcraft.verify import Verification
+from f3d2solidcraft.verify import Exercise, Verification
 
 
 def _component_tree(design: Design) -> list[dict]:
@@ -89,6 +89,7 @@ def summary(report: dict) -> str:
             f"  placements lost before saving: {sum(lost.values())} of {len(lost)} body(ies) "
             f"({', '.join(sorted(lost))})"
         )
+    lines += [f"  the saved file reopens otherwise: {said}" for said in v.get("reopen_errors") or []]
     if v.get("unverified"):
         lines.append(f"  not verified: {v['unverified']}")
     loose = report.get("sketches") or []
@@ -114,11 +115,8 @@ def summary(report: dict) -> str:
     named = [c for c in report.get("components", []) if c["name"]]
     if named:
         lines.append(f"  components: {len(named)} ({', '.join(c['name'] for c in named)})")
+    lines.append(f"  parametric: {Exercise(**(v.get('exercise') or {}))}")
     if v["rebuild_error"]:
-        lines.append(f"  rebuild: {v['rebuild_error']}")
-    elif v["rebuild_parameter"] is None:
-        lines.append("  rebuild: not exercised")
-    else:
-        lines.append(f"  rebuild: {v['rebuild_parameter']} ok")
+        lines.append(f"  breaks: {v['rebuild_error']}")
     lines += [f"  ! {w}" for w in report["warnings"]]
     return "\n".join(lines)

@@ -158,7 +158,7 @@ jobs:
       # never saw it. SolidCraft is the runner's, pinned like in ci.yml; cadmpeg is the one in the app.
       - name: The built app answers as the window expects
         env:
-          SOLIDCRAFT: "0.43.0"
+          SOLIDCRAFT: "0.75.0"
           SAMPLE_URL: https://github.com/user-attachments/files/33617507/test.weird.box_f3d.zip
         run: |
           set -euo pipefail

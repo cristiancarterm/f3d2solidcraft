@@ -4,9 +4,10 @@ import pytest
 
 from f3d2solidcraft.engine import Engine
 from f3d2solidcraft.fallback import original_step
-from f3d2solidcraft.mappers import MAPPERS, Unsupported
+from f3d2solidcraft.mappers import MAPPERS, Context, Unsupported
+from f3d2solidcraft.model import Design, Feature, Frame, Sketch, SketchEntity, StandsOn
 from f3d2solidcraft.oracle import Oracle
-from f3d2solidcraft.replay import replay
+from f3d2solidcraft.replay import _suspect, replay
 
 
 def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tmp_path):
@@ -19,21 +20,23 @@ def test_the_whole_sample_replays_without_aborting(design, tools, sample_f3d, tm
     defined. It is `exact` now, translated from the entity segments the boundary names, and the
     features behind it come with it (`test_trimmed_region`, spec section 112).
     """
-    step, _ = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
+    step = original_step(tools.cadmpeg, sample_f3d, tmp_path / "original.step")
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         with Oracle.open(eng, step) as oracle:
             result, _ctx = replay(design, eng, oracle)
     status = {r.name: r.status for r in result.features}
     assert len(result.features) == 26
-    assert status["Sketch 1"] == "exact"
-    assert status["Extrude 1"] == "exact"
-    assert status["Extrude 2"] == "exact"
-    assert all(s == "fallback" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
-    # `historical_faces`: its own wall, and one this file only shows once ordinal 1 is built
-    # (spec section 112).
-    assert status["Extrude 7"] == "fallback"
-    assert result.fallback_bodies
+    # the names Fusion stores (CADIR 11); IR 10 gave `Sketch 1`, `Extrude 1`
+    assert status["Sketch1"] == "exact"
+    assert status["Extrude1"] == "exact"
+    assert status["Extrude2"] == "exact"
+    # Delete Face rebuilds since lot 3, on the two sheet bodies of the surface extrude before it.
+    assert all(s == "exact" for n, s in status.items() if n.startswith("SurfaceDeleteFace"))
+    # `historical_faces`, a wall this file only showed once ordinal 1 was built (spec section 112),
+    # is an extrude from a face of the body since lot 3.
+    assert status["Extrude7"] == "exact"
+    assert not result.fallback_bodies  # every feature rebuilds since lot 3
     assert result.parameter_warnings == []
 
 
@@ -48,7 +51,7 @@ def test_a_feature_failing_after_sketch_finish_rolls_back_exactly(design, tools)
     MAPPERS["__test_after_finish"] = after_finish
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(one, eng)
             params = eng.execute("parameters.list", {})["parameters"]
             sketches = eng.call("inspect_design", {})["sketches"]
@@ -79,7 +82,7 @@ def test_a_mapper_bug_is_reported_and_the_replay_goes_on(design, tools):
     MAPPERS["__test_buggy"] = buggy
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, ctx = replay(one, eng)
             sketches = eng.call("inspect_design", {})["sketches"]
     finally:
@@ -106,7 +109,7 @@ def test_a_mapper_can_report_inferred(design, tools):
     MAPPERS["__test_inferred"] = lambda feature, ctx: ("inferred", ["score 0.98"])
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ = replay(dataclasses.replace(design, features=[marked]), eng)
     finally:
         del MAPPERS["__test_inferred"]
@@ -145,7 +148,7 @@ def test_a_malformed_mapper_return_is_rolled_back_instead_of_believed(
     MAPPERS["__test_malformed"] = malformed
     try:
         with Engine(tools.solidcraft_cli) as eng:
-            eng.call("new_design", {})
+            eng.new_design()
             result, _ctx = replay(two, eng)
             bodies = eng.measure()["bodies"]
     finally:
@@ -155,3 +158,60 @@ def test_a_malformed_mapper_return_is_rolled_back_instead_of_believed(
     assert extrude.status == "fallback"  # the extrude has an output body, so it falls back
     assert extrude.detail.startswith("internal mapper error: ")
     assert bodies == [], "the malformed return skipped the rollback and left its body behind"
+
+
+def test_a_feature_the_file_shows_changing_no_body_puts_none_in_doubt():
+    """An opaque feature with the state after it in the file, unchanged: the body before it stays trusted."""
+
+    class _Standing:
+        def body_names(self):
+            return ["Body1"]
+
+    design = Design(source="", parameters=[], sketches={}, features=[], bodies=[])
+    ctx = Context(_Standing(), design, {}, {}, {}, {"b1": "Body1"}, {})
+    idle = Feature(0, "Mesh1", "Mesh", "native", False, (), outputs_known=True)
+    assert _suspect(idle, ctx) == ()
+    assert _suspect(dataclasses.replace(idle, outputs_known=False), ctx) == ("b1",)
+
+
+def test_a_level_measured_for_a_sketch_rolled_back_is_measured_again(tools):
+    """Two sketches on one face follow one level; when the first fails, the level goes with it."""
+
+    def block(feature, ctx):
+        ctx.body_names["b"] = ctx.engine.execute("solid.box", {"length": 10, "width": 10, "height": 5})[
+            "created_bodies"
+        ][0]
+        return []
+
+    def fails(feature, ctx):
+        MAPPERS["Sketch"](feature, ctx)
+        raise Unsupported("after finish")
+
+    frame = Frame(origin=(0.0, 0.0, 5.0), normal=(0.0, 0.0, 1.0), u_axis=(1.0, 0.0, 0.0))
+    line = {"start": {"u": 1.0, "v": 1.0}, "end": {"u": 4.0, "v": 1.0}}
+    sketches = {
+        s: Sketch(
+            id=s,
+            frame=frame,
+            entities=(SketchEntity(f"{s}-line", "line", False, line),),
+            profiles=(),
+            constraints=(),
+            stands_on=StandsOn(frame.origin, frame.normal, body="b"),
+        )
+        for s in ("one", "two")
+    }
+    rows = [("Block", "__test_block", None), ("S1", "__test_fails", "one"), ("S2", "Sketch", "two")]
+    features = [
+        Feature(i, name, tag, "sketch", False, (), sketch=sketch)
+        for i, (name, tag, sketch) in enumerate(rows)
+    ]
+    MAPPERS["__test_block"], MAPPERS["__test_fails"] = block, fails
+    try:
+        with Engine(tools.solidcraft_cli) as eng:
+            eng.new_design()
+            result, ctx = replay(Design("", [], sketches, features, []), eng)
+    finally:
+        del MAPPERS["__test_block"], MAPPERS["__test_fails"]
+    assert [r.status for r in result.features] == ["exact", "fallback", "exact"]
+    assert "the body it stands on" in " ".join(result.features[2].warnings)
+    assert len(ctx.levels) == 1

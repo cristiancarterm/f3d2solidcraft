@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+- Works with SolidCraft 0.75.0, which is now the minimum: every conversion on 0.70 failed at its first
+  step (`'str' object has no attribute 'get'`) because the engine's replies carried new advice text after
+  their JSON. The converter now starts the engine with `mcp --headless --structured` and reads each reply as
+  data, never as text, and runs commands through the tools 0.75 lists (`call_command`, `edit.undo`,
+  `file.new`, `file.save`, `doc.open`) instead of the unlisted `execute`, `undo`, `new_design`, `save` and
+  `open`. Headless also means a conversion never drives a SolidCraft window that is open.
+- Requires cadmpeg 0.7.18 or newer, and reads its dump in CADIR 11, which moved features, sketches and
+  parameters to a `design` section and the B-rep to `geometry`. A translation layer turns it into the records
+  the converter already reads; a dump in IR 10 (cadmpeg 0.6) is refused with a message. CADIR 11 states some
+  facts IR 10 did not, and the reader keeps them: an extrude's profile regions with the curves that bound
+  them, the edges of a fillet or a chamfer with a point on each, user parameters. Feature names are the ones
+  Fusion stores (`Extrude1`).
+- `convert --definitions` completes the features the file leaves unread (an extrude's profile, the face it
+  stops at, a revolve, a sketch text's place) from what Fusion itself states of them, written beside the
+  design by `scripts/fusion_definitions.py`. It never replaces what the file states, and the report names
+  each part taken.
+- A circular pattern spread on both sides of its seed is built that way, where it came out on one side and
+  was reported exact. Every pattern and mirror is now checked against where the file has its copies.
+- A loft section takes the regions the file picks in its sketch, not the whole sketch.
+- A loft of a circle to an outline is paired the first way that gives the body the file measures, and is
+  refused when none does.
+- With `--definitions`, a sketch follows the plane or the body it stands on, an extrude stops at the face or
+  the vertex itself, features have the names given in Fusion, and constraints and dimensions the file leaves
+  unread are Fusion's.
+- A text in a font SolidCraft cannot open by name is drawn from a file of the same font, when an application
+  keeps one and it gives Fusion's outline. SolidCraft is then allowed to read that file's folder.
+- With `--definitions`, a plane turned about an edge follows its angle, a face with a long outline is projected
+  as one link, and an arc of an ellipse that ends on its axes answers to their dimensions.
+- A mirror or pattern whose copy is one body with its seed in the file is joined to it. The copy was a body of
+  its own that nothing later could reach, and a combine then took the seed alone and was reported exact. Every
+  feature is now held to the bodies the file has after it: a piece left over or left out is never exact.
+- A mesh that is not closed is inserted and checked by its triangles, their area and its box, and the report
+  says it has no volume to measure. It was refused for want of one.
+- The copies of a pattern may stand as far from the file's as their seed already does (a sketch solved to
+  Fusion's own dimensions, a hair from where Fusion left it), and no further.
+- A fillet sized by its chord is built as one, and follows its parameter.
+- A pipe thread in a hole, whose standard gives one tolerance with no letter, is cut in it whatever class the
+  file writes.
+- A copy of a sketch's pattern that is a construction curve in the file is one here, whatever its seed is.
+- A symmetric extrude measured over its whole length is built, each side half of its parameter, and a sketch on
+  its cap follows that half too.
+- With `--definitions`, an extrude of faces of a body, with no sketch at all, is built from the faces Fusion names.
+- A curve drawn right over another, a circle projected onto one the sketch has, is one boundary of a region
+  whichever of the two names it.
+- A feature that leaves a body as it was, where the file changes its faces, is never exact: a cut that ran out of
+  the body took nothing and was reported so. A cut through everything now runs to the side the file's state
+  shows it took.
+- A sketch that projects a face with a circle the outline cuts no longer stops on a `KeyError`.
+- The tangent handle of a spline is a construction line: drawn as an edge it cut the region the file names.
+
 ## 0.4.2
 
 - Windows: saving to a network folder (`\\server\share\...`) works.

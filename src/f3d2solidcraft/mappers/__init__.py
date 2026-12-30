@@ -57,6 +57,9 @@ class Context:
     # mirrored is not here, so the frames of its sketches are left alone too and the component and
     # its geometry stay consistent with each other (spec section 102).
     placements: dict[str, tuple[tuple[float, ...], ...]] = field(default_factory=dict)
+    # Occurrences made and not yet moved: (occurrence, its engine handle, component name). See
+    # `apply_placements` for why they wait.
+    pending_placements: list = field(default_factory=list)
     # The bodies the feature that last built anything left with no output of the file to name them.
     # `name_outputs` already warns about these: the file declares fewer output ids than the bodies
     # built, so `body_names` has no key for them and nothing downstream can ask for them by id. The
@@ -65,6 +68,9 @@ class Context:
     # declare no output at all and whose fillets at 3 and 9 were refused for "its body was not
     # rebuilt natively" (spec section 107). Set on every build, so it is always the last one's.
     orphan_bodies: tuple[str, ...] = ()
+    # How many regions a sketch may hold for an opaque profile to be inferred by measuring each one;
+    # None is `mappers.extrude.MAX_REGIONS`, the measured default (`convert --max-regions`).
+    max_regions: int | None = None
     # The sheet metal rule made for each thickness the file states, in millimetres as the rule's
     # name spells it. A rule is a design-wide object, not a feature's parameter: `sheet.flange`
     # refuses a thickness passed to it and takes the rule's, so one rule per distinct thickness is
@@ -85,6 +91,23 @@ class Context:
     # for the sketch and the counts the report sums (`sketch.DimensionTally`). Written once the
     # sketch is finished, so a sketch that was rolled back leaves nothing here.
     dimensions: dict[str, dict] = field(default_factory=dict)
+    # The engine timeline entries each rebuilt feature added, by the Fusion timeline item that placed
+    # it: a pattern of features names what it repeats by those entries' names, which the engine
+    # chooses for a feature built without one (a fillet is `Fillet1`, whatever Fusion called it).
+    timeline_of: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    # The engine's name for each datum plane built, by the Fusion timeline item that placed it: what
+    # a feature on that plane is given, so that it moves with it.
+    plane_names: dict[int, str] = field(default_factory=dict)
+    # Set while a sketch is constrained one step at a time: whether its curves have left where the file
+    # has them (`sketch._hold`).
+    sketch_moved: Callable[[], bool] | None = None
+    # The parameters that measure where a face or an edge of a rebuilt body is, each with what it read
+    # when it was made (`following._level`).
+    levels: dict[tuple, tuple[str, float]] = field(default_factory=dict)
+    # What each body measured when the last feature that left it was checked (`outputs.whole_outputs`).
+    readings: dict[str, dict] = field(default_factory=dict)
+    # The features built in one of several ways the file does not tell apart (`choices`).
+    choices: list = field(default_factory=list)
 
 
 Mapper = Callable[[Feature, Context], list[str] | tuple[str, list[str]]]
@@ -140,9 +163,11 @@ JOIN_TOUCHING = "one_body"
 
 from f3d2solidcraft.mappers import bodies as _bodies  # noqa: F401  (registers "RemoveBody", "Split", "CopyPasteBodies")
 from f3d2solidcraft.mappers import combine as _combine  # noqa: F401  (registers "Combine")
+from f3d2solidcraft.mappers import draft as _draft  # noqa: F401  (registers "Draft")
 from f3d2solidcraft.mappers import edges as _edges  # noqa: F401  (registers "Fillet" and "Chamfer")
 from f3d2solidcraft.mappers import extrude as _extrude  # noqa: F401  (registers "Extrude")
 from f3d2solidcraft.mappers import faces as _faces  # noqa: F401  (registers "OffsetFaces")
+from f3d2solidcraft.mappers import form as _form  # noqa: F401  (registers "Form")
 from f3d2solidcraft.mappers import loft as _loft  # noqa: F401  (registers "Loft")
 from f3d2solidcraft.mappers import pattern as _pattern  # noqa: F401  (registers "Mirror")
 from f3d2solidcraft.mappers import planes as _planes  # noqa: F401  (registers "WorkPlane")
@@ -152,3 +177,6 @@ from f3d2solidcraft.mappers import revolve as _revolve  # noqa: F401  (registers
 from f3d2solidcraft.mappers import sheet as _sheet  # noqa: F401  (registers "BaseFlange")
 from f3d2solidcraft.mappers import shell as _shell  # noqa: F401  (registers "Shell")
 from f3d2solidcraft.mappers import sketch as _sketch  # noqa: F401  (registers "Sketch")
+from f3d2solidcraft.mappers import surface as _surface  # noqa: F401  (registers "SurfacePatch", "SurfaceStitch")
+from f3d2solidcraft.mappers import sweep as _sweep  # noqa: F401  (registers "Sweep")
+from f3d2solidcraft.mappers import thread as _thread  # noqa: F401  (registers "Thread")

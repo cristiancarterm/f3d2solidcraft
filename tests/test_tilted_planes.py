@@ -57,7 +57,7 @@ def test_the_rule_holds_for_every_axis_and_not_only_the_corpus_s(flat, degrees, 
     assert math.isclose(math.degrees(angle), degrees, abs_tol=1e-9)
     step = sum(a * b for a, b in zip(normal, origin))
     with Engine(tools.solidcraft_cli, [tmp_path]) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         eng.batch(
             [
                 {

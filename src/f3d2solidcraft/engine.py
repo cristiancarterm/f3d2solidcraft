@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -47,35 +46,23 @@ class CommandRefused(EngineError):
         self.message = message
 
 
-# Advice SolidCraft appends to a tool result's text, after the JSON. 0.22.1 adds one to every
-# single result ("this is a headless session because the SolidCraft app was not found…"), which is
-# fair enough for a person reading it and fatal for `json.loads`. The answers themselves are
-# unchanged from 0.16.2 — same tools, same keys, same shapes — so the whole 0.16.2-to-0.22.1 break
-# was this trailing sentence making every parse fail and `call` hand back the raw string instead.
-_ADVICE = re.compile(r"\s*Note: [^\n]*?\bheadless session\b.*\Z", re.DOTALL)
+def _reply(tool: str, result: dict) -> Any:
+    """A tool's answer, read from the data the engine sends beside its text.
 
-
-def _without_advice(text: str) -> str:
-    return _ADVICE.sub("", text).strip()
-
-
-def _answer(text: str) -> Any:
-    """A tool's answer: its JSON, ignoring any prose the engine appends after it.
-
-    Parsed with `raw_decode` rather than `loads` so it does not matter what follows the JSON or
-    which version wrote it — the first value is the answer. Text that is not JSON at all comes back
-    as text, as it always did, with the advice taken off.
+    Up to 0.45 the answer was the text, parsed as JSON, and every SolidCraft release that changed
+    the advice it appends after that JSON broke the parse: 0.22.1's "Note: ... headless session"
+    was stripped by a pattern, and 0.70's "This session stays headless ..." slipped past it, so
+    every conversion died on its first `inspect_design` (`'str' object has no attribute 'get'`).
+    The engine runs with `--structured` now, which puts the reply in `structuredContent.result` as
+    data, so no prose is ever parsed. A refusal's result is its message, or for a `batch` the
+    failure report, which the message carries as JSON.
     """
-    stripped = text.lstrip()
-    try:
-        value, end = json.JSONDecoder().raw_decode(stripped)
-    except ValueError:
-        return _without_advice(text) or text
-    # Only the advice may follow the answer. Without this, prose that merely starts like JSON comes
-    # back as a truncated value: raw_decode reads "12 bodies removed" as the number 12 and drops the
-    # rest, where `loads` used to fail and hand back the sentence.
-    if _without_advice(stripped[end:]):
-        return _without_advice(text) or text
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or "result" not in structured:
+        raise EngineError(f"{tool}: the engine gave no structured reply (SolidCraft 0.75 or newer is needed)")
+    value = structured["result"]
+    if result.get("isError"):
+        raise CommandRefused(tool, value if isinstance(value, str) else json.dumps(value))
     return value
 
 
@@ -107,6 +94,11 @@ class Engine:
         # Bodies this engine has already been proved unable to measure, so no reading asks again.
         # `cli` accumulates them across its retries and the report names every one (section 98).
         self.unmeasurable: set[str] = set()
+        # How each feature of the timeline was made, by its id: what `repick_lost` makes it again with.
+        self.made: dict[int, tuple[str, dict]] = {}
+        # What each sketch projects from the model, by the sketch's id: (link, source), what
+        # `repick_lost` links again. A sketch that lost a source can no longer be asked.
+        self.links: dict[int, list[tuple[str, dict]]] = {}
         self.mutations = 0  # successful commands run, not undo steps (see undo_depth)
         self._proc: subprocess.Popen[str] | None = None
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -120,7 +112,9 @@ class Engine:
         self.close()
 
     def start(self) -> None:
-        args = [str(self.cli), "mcp"]
+        # Headless, so a conversion never drives a SolidCraft window the user has open; structured,
+        # so every reply comes as data (`_reply`).
+        args = [str(self.cli), "mcp", "--headless", "--structured"]
         for path in self.allow_paths:
             args += ["--allow-path", str(path)]
         self._proc = subprocess.Popen(
@@ -216,20 +210,45 @@ class Engine:
         return self._answer(tool, args, timeout)
 
     def _answer(self, tool: str, args: dict | None = None, timeout: float | None = None) -> Any:
-        result = self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout)
-        text = "".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
-        if result.get("isError"):
-            raise CommandRefused(tool, _without_advice(text))
-        return _answer(text)
+        return _reply(tool, self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout))
+
+    def query(self, command: str, params: dict | None = None) -> Any:
+        """Run a command without counting it as a change: a read (`model.faces`), a file operation.
+
+        Commands go through `call_command`, the tool 0.75 lists for them; 0.45's `execute` still
+        answers by name but is no longer listed, so nothing here relies on it.
+        """
+        try:
+            return self.call("call_command", {"id": command, "params": params or {}})
+        except CommandRefused as exc:
+            raise CommandRefused(command, exc.message) from None
 
     def execute(self, command: str, params: dict | None = None) -> Any:
         """Run a command. One that changes the design is one undo step; a query (`expr.evaluate`) is none."""
-        try:
-            out = self.call("execute", {"command": command, "params": params or {}})
-        except CommandRefused as exc:
-            raise CommandRefused(command, exc.message) from None
+        out = self.query(command, params)
         self.mutations += 1
+        if (
+            isinstance(out, dict)
+            and isinstance(out.get("feature"), int)
+            and not command.startswith("timeline.")
+        ):
+            self.made[out["feature"]] = (command, params or {})
+        if command == "sketch.finish" and isinstance(out, dict) and isinstance(out.get("sketch"), int):
+            links = self.query("sketch.inspect", {"sketch": out["sketch"]}).get("links") or []
+            if links:
+                self.links[out["sketch"]] = [(link["id"], link["source"]) for link in links]
         return out
+
+    def new_design(self, name: str | None = None) -> None:
+        """Replace the session's design with an empty one."""
+        self.query("file.new", {} if name is None else {"name": name})
+
+    def save(self, path: Path) -> None:
+        self.query("file.save", {"path": str(path)})
+
+    def open(self, path: Path) -> None:
+        """Open a design or a STEP file in place of the session's design."""
+        self.query("doc.open", {"path": str(path)})
 
     def batch(self, commands: list[dict]) -> list[Any]:
         """Run several commands in one round trip; all or nothing."""
@@ -370,8 +389,24 @@ class Engine:
         design = self.call("inspect_design", {"measure": False, "sketches": False})
         return [int(f["id"]) for f in design.get("timeline") or [] if f.get("id") is not None]
 
+    def timeline_names(self) -> dict[int, str]:
+        """The name of each feature in the timeline, by its id."""
+        design = self.call("inspect_design", {"measure": False, "sketches": False})
+        return {
+            int(f["id"]): str(f.get("name")) for f in design.get("timeline") or [] if f.get("id") is not None
+        }
+
+    def timeline_errors(self) -> dict[int, tuple[str, str]]:
+        """The features the timeline shows as failed, in its order: id -> (name, what the engine says)."""
+        design = self.call("inspect_design", {"measure": False, "sketches": False})
+        return {
+            int(f["id"]): (str(f.get("name")), str(f["error"]))
+            for f in design.get("timeline") or []
+            if f.get("error")
+        }
+
     def undo(self) -> None:
-        self.call("undo", {})
+        self.query("edit.undo")
 
     def undo_depth(self) -> int:
         """Steps on the engine's undo stack (not every command pushes one, e.g. sketch.finish)."""
@@ -396,6 +431,76 @@ class Engine:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+
+def _used(engine: Engine, feature: int) -> bool:
+    """Whether anything in the timeline goes or fails with this feature."""
+    return any(engine.query("timeline.dependents", {"feature": feature}).values())
+
+
+def _relink(engine: Engine, sketch: int) -> None:
+    """Link a sketch's projections again to what is at the point each was taken from.
+
+    `sketch.repair_link` keeps the curves' ids and what is held to them.
+    """
+    engine.execute("sketch.edit", {"sketch": sketch})
+    for link, source in engine.links[sketch]:
+        if "at" not in source or "body" not in source:
+            continue  # a sketch's own curve, which no body takes with it
+        ref = {source["type"]: source["at"], "body": source["body"]}
+        try:
+            engine.execute("sketch.repair_link", {"link": link, "ref": ref})
+        except CommandRefused:
+            continue  # it stays lost, and what reads the timeline next says so
+    engine.execute("sketch.finish", {})
+
+
+def repick_lost(engine: Engine) -> list[str]:
+    """Make again, in place, every feature that fails in the timeline; the names of those that build now.
+
+    For after a body goes that nothing should have depended on. SolidCraft 0.77.0 names a face after
+    the coincident face of another body, even one the feature was told to leave alone: read on a
+    private design, a sweep joined to one body gave it faces named after the reference beside it, a
+    chamfer kept those names for its edges, and deleting the reference lost them. The points the
+    chamfer picks by are still on the same edges, so the same command finds them again. A sketch that
+    projects such an edge is linked to it again (`_relink`).
+
+    In the order of the timeline: a pick is a point, and it finds the same edge only on the body as it
+    was, which takes the features before it. Where sketches are linked, all is computed again first, as
+    opening the saved file does: a sketch can look sound in the session and fail there.
+
+    A feature drawn from a face has a sketch the engine made for it, on that face. Made again it gets
+    another, and the first stays with its lost face: it goes too, once nothing uses it.
+    """
+
+    def sketch_of(feature: int) -> int | None:
+        drawn = engine.query("timeline.inspect", {"feature": feature}).get("definition") or {}
+        return drawn.get("sketch") if isinstance(drawn.get("sketch"), int) else None
+
+    if engine.links:
+        engine.query("timeline.compute_all")
+    healed, tried = [], set()
+    while feature := next((f for f in engine.timeline_errors() if f not in tried), None):
+        tried.add(feature)
+        name = engine.timeline_errors()[feature][0]
+        drawn = None
+        try:
+            if feature in engine.made:
+                command, params = engine.made[feature]
+                drawn = sketch_of(feature)
+                again = {"feature": feature, "command": command, "params": params}
+                engine.execute("timeline.redefine", again)
+            elif feature in engine.links:
+                _relink(engine, feature)
+            else:
+                continue
+        except CommandRefused:
+            continue  # it stays failed, and what reads the timeline next says so
+        if feature not in engine.timeline_errors():
+            healed.append(name)
+        if drawn is not None and drawn != sketch_of(feature) and not _used(engine, drawn):
+            engine.execute("timeline.delete", {"features": [drawn]})
+    return healed
 
 
 def roll_back(engine: Engine, depth: int, timeline: list[int] | None = None) -> None:

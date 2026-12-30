@@ -28,6 +28,27 @@ def _uv(p: dict) -> Point2:
     return (float(p["u"]), float(p["v"]))
 
 
+def ellipse_at(geometry: dict, t: float) -> Point2:
+    """A sketch ellipse at its own parameter t: center + a cos t M + b sin t N, M its unit major
+    direction and N that turned a quarter turn counterclockwise (CADIR 11 spec section 4.2)."""
+    cx, cy = _uv(geometry["center"])
+    mx, my = (float(c) for c in geometry["major"])
+    a, b = (float(r) for r in geometry["radii"])
+    return (
+        cx + a * math.cos(t) * mx - b * math.sin(t) * my,
+        cy + a * math.cos(t) * my + b * math.sin(t) * mx,
+    )
+
+
+def ellipse_range(geometry: dict) -> tuple[float, float, bool]:
+    """The parameter range a sketch ellipse spans, counterclockwise, and whether it is the whole curve."""
+    bounds = geometry.get("range")
+    if not bounds:
+        return 0.0, 2 * math.pi, True
+    t0, t1 = float(bounds[0]), float(bounds[1])
+    return t0, (t1 if t1 > t0 else t1 + 2 * math.pi), False
+
+
 def entity_points(entity: SketchEntity, reversed: bool = False, segments: int = 48) -> list[Point2]:
     g = entity.geometry
     if entity.kind == "line":
@@ -54,6 +75,10 @@ def entity_points(entity: SketchEntity, reversed: bool = False, segments: int = 
         ]
     elif entity.kind == "nurbs":
         pts = nurbs_points(*nurbs_curve(g), segments=segments)
+    elif entity.kind == "ellipse":
+        t0, t1, whole = ellipse_range(g)
+        count = segments if whole else segments + 1
+        pts = [ellipse_at(g, t0 + (t1 - t0) * i / segments) for i in range(count)]
     else:
         raise UnsupportedGeometry(f"sketch entity kind {entity.kind}")
     return pts[::-1] if reversed else pts
@@ -115,6 +140,9 @@ def segment_points(
             )
             for i in range(segments + 1)
         ]
+    elif entity.kind == "ellipse":
+        # The ellipse's own angle parameter, as its carrier defines it (CADIR 11 section 4.2).
+        pts = [ellipse_at(g, start + (end - start) * i / segments) for i in range(segments + 1)]
     else:
         raise UnsupportedGeometry(
             f"a parameter range on a sketch entity of kind {entity.kind}: what its parameter "
@@ -263,13 +291,29 @@ def nurbs_points(
             f"got {len(knots)}"
         )
     start, end = knots[degree], knots[len(knots) - degree - 1]
-    out: list[Point2] = []
-    for step in range(segments + 1):
-        t = start + (end - start) * step / segments
+    ts = [start + (end - start) * step / segments for step in range(segments + 1)]
+    return [(p[0], p[1]) for p in nurbs_at(degree, knots, poles, weights, ts)]
+
+
+def nurbs_at(
+    degree: int, knots: list[float], poles: list[tuple[float, ...]], weights: list[float], ts: list[float]
+) -> list[tuple[float, ...]]:
+    """A NURBS curve evaluated at each parameter of `ts`, by de Boor's algorithm, in any dimension.
+
+    Rational all through: the weights are carried in homogeneous coordinates and divided out at the
+    end, so a curve with weights other than 1 comes out on the curve and not on its control polygon.
+    """
+    if len(poles) != len(weights) or len(knots) != len(poles) + degree + 1:
+        raise UnsupportedGeometry(
+            f"a degree {degree} spline with {len(poles)} poles needs {len(poles) + degree + 1} knots, "
+            f"got {len(knots)}"
+        )
+    out: list[tuple[float, ...]] = []
+    for t in ts:
         span = _span(degree, knots, t)
-        # de Boor on (x·w, y·w, w), so the division at the end is the rational part
+        # de Boor on (x·w, y·w, ..., w), so the division at the end is the rational part
         working = [
-            (poles[span - degree + i][0] * w, poles[span - degree + i][1] * w, w)
+            (*(c * w for c in poles[span - degree + i]), w)
             for i, w in enumerate(weights[span - degree : span + 1])
         ]
         for level in range(1, degree + 1):
@@ -279,9 +323,23 @@ def nurbs_points(
                 alpha = 0.0 if hi == lo else (t - lo) / (hi - lo)
                 before, now = working[i - 1], working[i]
                 working[i] = tuple(b * (1.0 - alpha) + n * alpha for b, n in zip(before, now))
-        x, y, w = working[degree]
-        out.append((x / w, y / w) if w else (x, y))
+        *point, w = working[degree]
+        out.append(tuple(c / w for c in point) if w else tuple(point))
     return out
+
+
+def polygon_centroid(poly: list[Point2]) -> Point2:
+    """The centre of area of a closed polygon, whichever way it winds."""
+    twice, cx, cy = 0.0, 0.0, 0.0
+    for i, (x1, y1) in enumerate(poly):
+        x2, y2 = poly[(i + 1) % len(poly)]
+        cross = x1 * y2 - x2 * y1
+        twice += cross
+        cx += (x1 + x2) * cross
+        cy += (y1 + y2) * cross
+    if twice == 0.0:
+        raise UnsupportedGeometry("a boundary that encloses no area has no centre")
+    return cx / (3.0 * twice), cy / (3.0 * twice)
 
 
 def polygon_area(poly: list[Point2]) -> float:
@@ -366,8 +424,25 @@ def _inside_the_edges(target: list[Point2]) -> list[Point2]:
     return out
 
 
+def segment_distance(pt: Point2, a: Point2, b: Point2) -> float:
+    """The distance from a point to the segment a-b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx * dx + dy * dy
+    t = 0.0 if length == 0.0 else max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / length))
+    return math.hypot(pt[0] - a[0] - t * dx, pt[1] - a[1] - t * dy)
+
+
+def distance_to_ring(pt: Point2, ring: list[Point2]) -> float:
+    """The distance from a point to the nearest edge of a closed polygon."""
+    return min(segment_distance(pt, a, b) for a, b in zip(ring, ring[1:] + ring[:1]))
+
+
 def interior_point(
-    target: list[Point2], others: list[list[Point2]], grid: int = 25, excluded: list[list[Point2]] = ()
+    target: list[Point2],
+    others: list[list[Point2]],
+    grid: int = 25,
+    excluded: list[list[Point2]] = (),
+    clearance: float = 0.0,
 ) -> Point2 | None:
     """A point inside target and outside every excluded loop, in as few others as possible, nearest the centre.
 
@@ -375,6 +450,10 @@ def interior_point(
     (`_inside_the_edges`), which is what makes a thin band reachable. The scoring is unchanged, so a
     grid point still wins any tie: an edge candidate only comes out on top when it lies in strictly
     fewer of the other loops, which is precisely the band case.
+
+    `clearance` keeps the point that far from every edge of the target and the excluded loops: a
+    polygon of chords lies inside the curve it stands for, so a point just outside a hole's chords
+    can be inside the hole itself.
     """
     xs = [p[0] for p in target]
     ys = [p[1] for p in target]
@@ -390,6 +469,8 @@ def interior_point(
     best: tuple[int, float, Point2] | None = None
     for pt in [*candidates, *_inside_the_edges(target)]:
         if not point_in_polygon(pt, target) or any(point_in_polygon(pt, e) for e in excluded):
+            continue
+        if clearance > 0.0 and min(distance_to_ring(pt, ring) for ring in [target, *excluded]) < clearance:
             continue
         score = (sum(point_in_polygon(pt, o) for o in others), math.dist(pt, (cx, cy)), pt)
         if best is None or score[:2] < best[:2]:

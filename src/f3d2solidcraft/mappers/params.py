@@ -7,7 +7,7 @@ import re
 
 from f3d2solidcraft.engine import CommandRefused
 from f3d2solidcraft.mappers import Context
-from f3d2solidcraft.model import Feature, Parameter
+from f3d2solidcraft.model import Design, Feature, Parameter
 
 _MODEL_NAME = re.compile(r"^d\d+$")
 _WORD = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
@@ -183,6 +183,18 @@ def _inlined(parameters: list[Parameter]) -> set[str]:
     return reaching | aliases
 
 
+def _shared(design: Design) -> set[str]:
+    """The model parameters written in more than one place: a plane's offset or angle, for the plane and
+    for each sketch that stands on it.
+
+    Restated in each, a formula could only be changed place by place, where Fusion has one value: it
+    stays a parameter, with its formula.
+    """
+    lifts = {name.removeprefix("-") for s in design.sketches.values() for name, *_ in s.lifted_by}
+    turns = [s.stands_on.turn for s in design.sketches.values() if s.stands_on is not None]
+    return lifts | {turn.parameter for turn in turns if turn is not None}
+
+
 def _evaluated(ctx: Context, expression: str) -> dict:
     """What the engine computes for an expression, shaped as `parameters.add` answers, or refused.
 
@@ -215,7 +227,7 @@ def add_parameters(ctx: Context) -> list[str]:
     # The recovered ones are plain lengths, so they go first and the loop below needs no pass to
     # discover that the rest depend on them.
     parameters = recovered + list(ctx.design.parameters)
-    inlined = _inlined(parameters)
+    inlined = _inlined(parameters) - _shared(ctx.design)
     names = {p.name: solidcraft_name(p.name) for p in parameters}
     pending = list(parameters)
     errors: dict[str, str] = {}
@@ -229,9 +241,10 @@ def add_parameters(ctx: Context) -> list[str]:
                 if p.name in inlined:
                     created = _evaluated(ctx, expression)
                 else:
-                    created = ctx.engine.execute(
-                        "parameters.add", {"name": names[p.name], "expression": expression}
-                    )
+                    wanted = {"name": names[p.name], "expression": expression}
+                    if not p.unit and p.value_mm is None:
+                        wanted["unit"] = ""  # a count: left out, the engine takes a bare number for a length
+                    created = ctx.engine.execute("parameters.add", wanted)
             except CommandRefused as exc:
                 errors[p.name] = exc.message
                 continue
@@ -254,45 +267,34 @@ def add_parameters(ctx: Context) -> list[str]:
     return warnings + [f"parameter {name} not created: {msg}" for name, msg in errors.items()]
 
 
-def driver(ctx: Context, fusion_name: str) -> str | None:
-    """The Fusion name of the parameter in the design that drives this one exactly, or None.
+def named_length(ctx: Context, name: str | None, number: float, unit: str = "mm") -> str | None:
+    """The parameter the file names for a value, where the engine computed it to that very value.
 
-    Itself, if it was created. An alias (`d125 = LatchFrameThickness`, `d2 = d1`) has no parameter
-    of its own, so it is the name it restates, followed through a chain of aliases. A formula has
-    none: nudging one of its names need not move it (`max(A, B)` with B the larger, a name at 0 mm,
-    terms that cancel), so a check that relies on the nudge moving the geometry must look elsewhere.
+    `unit` is the engine's: `mm` for a length, `deg` for an angle, empty for a plain number.
     """
-    seen: set[str] = set()
-    name = fusion_name
-    while name in ctx.param_names and name not in seen:
-        seen.add(name)
-        if name not in ctx.param_inlined:
-            return name
-        expression = next((p.expression for p in ctx.design.parameters if p.name == name), None)
-        name = (expression or "").strip()
-        if not _IDENTIFIER.match(name):
-            return None
-    return None
+    computed = ctx.param_values.get(name) if name else None
+    if name not in ctx.param_names or computed is None or computed[1] != unit:
+        return None
+    return ctx.param_names[name] if abs(computed[0] - number) <= 1e-9 * max(1.0, abs(number)) else None
 
 
 def follows(ctx: Context, feature: Feature, role: str, wanted: float, unit: str) -> str | None:
     """An expression of this feature's own parameter that comes to `wanted`, or None to keep the number.
 
-    Taken only where the file is unambiguous: exactly one of the parameters the feature owns fills
-    `role`, it has a name or a formula in the design, and the value the engine computed for it is `wanted` in
-    `unit` — or its opposite, which a reversed feature carries as a sign (`-fusion_d30`). Anything
-    else keeps the number the file resolved, so a feature never follows a parameter it does not own.
+    Taken only where the file is unambiguous: of the parameters the feature owns that fill `role`, those
+    the engine computed to `wanted` in `unit`, or to its opposite, which a reversed feature carries as a
+    sign (`-fusion_d30`), are written one way. A fillet of several sets of edges owns a radius for each,
+    and they can all be one name (`Radius`). Two names of one value are not told apart, so the number the
+    file resolved is kept: a feature never follows a parameter it does not own.
     """
-    owned = [p for p in ctx.design.parameters if p.name in feature.parameters and p.role == role]
-    if len(owned) != 1:
-        return None
-    name = ctx.param_names.get(owned[0].name)
-    computed = ctx.param_values.get(owned[0].name)
-    if name is None or computed is None or computed[1] != unit:
-        return None
     tolerance = max(_AGREEMENT, 1e-9 * abs(wanted))
-    if abs(computed[0] - wanted) <= tolerance:
-        return name
-    if abs(computed[0] + wanted) <= tolerance:
-        return negated(name)
-    return None
+    fits = set()
+    for p in ctx.design.parameters:
+        name, computed = ctx.param_names.get(p.name), ctx.param_values.get(p.name)
+        if p.name not in feature.parameters or p.role != role or name is None or computed is None:
+            continue
+        if computed[1] == unit and abs(computed[0] - wanted) <= tolerance:
+            fits.add(name)
+        elif computed[1] == unit and abs(computed[0] + wanted) <= tolerance:
+            fits.add(negated(name))
+    return fits.pop() if len(fits) == 1 else None

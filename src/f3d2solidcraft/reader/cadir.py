@@ -4,35 +4,47 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from f3d2solidcraft.model import (
     BaseFlange,
     Body,
     BodyOp,
+    BoundaryUse,
     Combine,
     Component,
+    Draft,
+    DraftSet,
     EdgeOp,
     Extrude,
     FaceMotion,
     Feature,
+    Form,
     Frame,
+    FrozenPiece,
     Loft,
     LoftSection,
+    Mesh,
     ModelParameter,
     Occurrence,
     Paint,
+    Patch,
     Pattern,
     ProfileEdge,
+    RegionPick,
     Revolve,
     Shell,
     Sketch,
     SketchConstraint,
     SketchDimension,
     SketchEntity,
+    Stitch,
+    Sweep,
+    Thread,
     TrimmedSegment,
 )
+from f3d2solidcraft.reader.cadir11 import CADIR_VERSION, translate
 from f3d2solidcraft.reader.locale import SKETCH_LABELS
 from f3d2solidcraft.tools import run_tool
 
@@ -140,6 +152,24 @@ def _regions(value: dict) -> tuple[tuple[int, tuple[int, ...]], ...]:
     return tuple(parsed)
 
 
+def _meshes(defn: dict) -> tuple[Mesh, ...]:
+    """The meshes a mesh base feature holds, as the CADIR 11 translation hands them over."""
+    return tuple(
+        Mesh(tuple(tuple(map(float, v)) for v in m["vertices"]), tuple(tuple(t) for t in m["triangles"]))
+        for m in defn.get("meshes") or []
+    )
+
+
+def _vec3(value: object) -> tuple[float, float, float] | None:
+    if isinstance(value, list) and len(value) == 3 and all(_number(c) is not None for c in value):
+        return (float(value[0]), float(value[1]), float(value[2]))
+    return None
+
+
+def _name(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _number(value: object) -> float | None:
     """A finite float, or None when the CADIR holds anything else, so the feature stays unmapped."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -186,6 +216,20 @@ def _edge_points(model: dict) -> dict[str, dict[str, tuple[float, float, float]]
                 points[edge["edge"]] = point
         if points:
             found[state["id"]] = points
+    return found
+
+
+def _edge_bodies(model: dict) -> dict[str, dict[str, str]]:
+    """Per kernel history state, the body each edge with geometry lies on, where the file says."""
+    found: dict[str, dict[str, str]] = {}
+    for state in model.get("feature_input_topologies", []):
+        bodies = {
+            edge["edge"]: edge["body"]
+            for edge in state.get("edge_geometry") or []
+            if isinstance(edge.get("edge"), str) and isinstance(edge.get("body"), str)
+        }
+        if bodies:
+            found[state["id"]] = bodies
     return found
 
 
@@ -238,7 +282,12 @@ def _shell(
         # rather than picking (the same rule `_state_bodies` follows for a feature named twice).
         if isinstance(faces, list) and len(faces) == 1 and isinstance(faces[0], str):
             points = known.get(faces[0], ())
-    return Shell(thickness, bool(defn.get("outward")), points)
+        closed = faces == []
+    else:
+        closed = False
+    inside = [_vec3(p) for p in defn.get("face_points") or []]
+    face_points = tuple(p for p in inside if p is not None) if all(inside) else ()
+    return Shell(thickness, bool(defn.get("outward")), points, closed=closed, face_points=face_points)
 
 
 def _state_bodies(model: dict) -> dict[str, int]:
@@ -291,6 +340,7 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
         count = 1 if value else 0
     tool_value = tools.get("value")
     tool_count = len(tool_value) if isinstance(tool_value, list) else (1 if tool_value else 0)
+    unresolved = sum(1 for t in tool_value if t is None) if isinstance(tool_value, list) else 0
     if count == 0 or tool_count == 0:
         return None
     kind = target.get("kind")
@@ -301,24 +351,76 @@ def _combine(defn: dict, state_bodies: int | None) -> Combine | None:
         target_count=count,
         tool_count=tool_count,
         state_bodies=state_bodies,
+        tool_bodies=tuple(tool_value)
+        if isinstance(tool_value, list) and all(isinstance(t, str) for t in tool_value)
+        else (),
+        keep_tools=defn.get("keep_tools") is True,
+        tools_unresolved=unresolved,
     )
 
 
+def _one_size(groups: list[dict]) -> dict | None:
+    """Edge groups that all carry the same size, as one group on all their edges, else None.
+
+    Fusion keeps a group per selection set even when every set has the same radius (measured on a
+    private design: two sets of two edges, both 2 mm), and one operation on all the edges is that
+    feature. Groups whose edges sit in different history states are not merged.
+    """
+    sizes = [{k: v for k, v in g.items() if k not in ("edges", "parameter")} for g in groups]
+    edges = [_dict(g.get("edges")) for g in groups]
+    values = [_dict(e.get("value")) for e in edges]
+    if any(s != sizes[0] for s in sizes) or any(e.get("kind") != "historical" for e in edges):
+        return None
+    if len({v.get("state") for v in values}) != 1 or not all(
+        isinstance(v.get("edges"), list) for v in values
+    ):
+        return None
+    merged = {**values[0], "edges": [i for v in values for i in v["edges"]]}
+    return {**sizes[0], "edges": {"kind": "historical", "value": merged}}
+
+
+def _several_radii(groups: list[dict], points: dict, bodies: dict) -> EdgeOp | None:
+    """A fillet whose edge groups have each their own constant radius, or None when one is not read.
+
+    Every edge must have its point and its radius: a fillet short of one is another fillet.
+    """
+    edges: list[tuple] = []
+    for group in groups:
+        named, radius = _dict(group.get("edges")), _dict(group.get("radius"))
+        value = _dict(named.get("value"))
+        ids, size = value.get("edges"), _number(radius.get("radius"))
+        known, owners = points.get(value.get("state"), {}), bodies.get(value.get("state"), {})
+        if named.get("kind") != "historical" or radius.get("kind") != "constant" or size is None:
+            return None
+        if not isinstance(ids, list) or not ids or any(i not in known for i in ids):
+            return None
+        edges += [(known[i], owners.get(i), (size, _name(group.get("parameter")))) for i in ids]
+    at, on, radii = zip(*edges)
+    owned = on if None not in on else ()
+    return EdgeOp("fillet", radii[0][0], None, len(at), at, edge_bodies=owned, edge_radii=radii)
+
+
 def _edge_op(
-    defn: dict, points: dict[str, dict[str, tuple[float, float, float]]] | None = None
+    defn: dict,
+    points: dict[str, dict[str, tuple[float, float, float]]] | None = None,
+    bodies: dict[str, dict[str, str]] | None = None,
 ) -> EdgeOp | None:
     """The Fillet/Chamfer spec, or None when it is absent or malformed: the feature stays unmapped."""
     kind = defn.get("definition")
     if kind not in ("fillet", "chamfer"):
         return None
     groups = defn.get("groups")
-    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
-        return None  # several groups means several sizes at once: not mapped in M1
-    group = groups[0]
+    if not isinstance(groups, list) or not groups or not all(isinstance(g, dict) for g in groups):
+        return None
+    group = groups[0] if len(groups) == 1 else _one_size(groups)
+    if group is None:
+        # Several groups of different sizes at once.
+        return _several_radii(groups, points or {}, bodies or {}) if kind == "fillet" else None
     spec = _dict(group.get("spec"))
     edges = _dict(group.get("edges"))
     count = None
     edge_points: tuple[tuple[float, float, float], ...] = ()
+    edge_bodies: tuple[str, ...] = ()
     if edges.get("kind") == "historical":
         value = _dict(edges.get("value"))
         ids = value.get("edges")
@@ -330,17 +432,43 @@ def _edge_op(
         known = (points or {}).get(value.get("state"), {})
         if count and all(isinstance(i, str) and i in known for i in ids):
             edge_points = tuple(known[i] for i in ids)
+            owners = (bodies or {}).get(value.get("state"), {})
+            if all(i in owners for i in ids):
+                edge_bodies = tuple(owners[i] for i in ids)
     if kind == "fillet":
         # cadmpeg 0.6.3 puts the fillet radius on the group itself; read a nested spec too, in case
         # another version moves it there (chamfer always uses the spec).
         radius = _dict(group.get("radius")) or _dict(spec.get("radius"))
-        if radius.get("kind") != "constant":
+        if radius.get("kind") not in ("constant", "chord"):
             return None
-        value = _number(radius.get("radius"))
-        return EdgeOp("fillet", value, None, count, edge_points) if value is not None else None
+        value, chord = _number(radius.get("radius")), radius["kind"] == "chord"
+        return (
+            EdgeOp("fillet", value, None, count, edge_points, edge_bodies=edge_bodies, chord=chord)
+            if value is not None
+            else None
+        )
     if spec.get("kind") == "distance":
         distance = _number(spec.get("distance"))
-        return EdgeOp("chamfer", distance, None, count, edge_points) if distance is not None else None
+        return (
+            EdgeOp("chamfer", distance, None, count, edge_points, edge_bodies=edge_bodies)
+            if distance is not None
+            else None
+        )
+    if spec.get("kind") == "distances":
+        first, second = _number(spec.get("first")), _number(spec.get("second"))
+        if first is None or second is None:
+            return None
+        return EdgeOp(
+            "chamfer",
+            first,
+            None,
+            count,
+            edge_points,
+            distance2=second,
+            flip=spec.get("flip") is True,
+            value_param=_name(spec.get("first_parameter")),
+            distance2_param=_name(spec.get("second_parameter")),
+        )
     if spec.get("kind") == "two_distances":
         # cadmpeg 0.6.7 and earlier: despite the name, "second" is an angle in radians.
         first, second = _number(spec.get("first")), _number(spec.get("second"))
@@ -380,6 +508,55 @@ def _state_faces(model: dict) -> dict[str, int]:
     return {who: n for who, n in counts.items() if who not in twice}
 
 
+def _surfaces(records: object) -> tuple[dict, ...]:
+    """Surface descriptors (`kind` and the fields that identify it), their vectors as tuples."""
+    return tuple(
+        {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in _dict(s).items()}
+        for s in records or []
+        if isinstance(s, dict)
+    )
+
+
+def _draft(defn: dict) -> Draft:
+    """A Draft as the file states it: its sets of faces with their angles, the pull and the neutral plane."""
+    neutral = _dict(defn.get("neutral"))
+    origin, normal = _vec3(neutral.get("origin")), _vec3(neutral.get("normal"))
+    return Draft(
+        sets=tuple(
+            DraftSet(
+                faces=tuple(str(f) for f in s.get("faces") or []),
+                face_surfaces=_surfaces(s.get("surfaces")),
+                face_bodies=tuple(str(b or "") for b in s.get("bodies") or []),
+                angle_form=str(s.get("angle_form") or "unknown"),
+                angle_rad=_number(s.get("angle")),
+                angle_param=_name(s.get("angle_parameter")),
+            )
+            for s in (_dict(x) for x in defn.get("sets") or [])
+        ),
+        pull=_vec3(defn.get("pull")),
+        neutral=(origin, normal) if origin and normal else None,
+        neutral_datum=_item_of(neutral.get("datum")),
+    )
+
+
+def _thread(defn: dict) -> Thread:
+    """A Thread as the file states it: its face and the thread the standard names."""
+    return Thread(
+        face_surfaces=_surfaces(defn.get("surfaces")),
+        face_bodies=tuple(str(b or "") for b in defn.get("bodies") or []),
+        size=_name(defn.get("size")),
+        thread_class=_name(defn.get("class")),
+        hand=_name(defn.get("hand")),
+        extent=str(defn.get("extent") or "unknown"),
+        length_mm=_number(defn.get("length")),
+        modeled=defn.get("modeled") if isinstance(defn.get("modeled"), bool) else None,
+        starts_at_pick=defn.get("starts_at_pick") is True,
+        major_diameter_mm=_number(defn.get("major_diameter")),
+        pitch_mm=_number(defn.get("pitch")),
+        flank_angle_rad=_number(defn.get("flank_angle")),
+    )
+
+
 def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotion:
     """An `OffsetFaces` as the file states it: the motion, and how it names the faces."""
     motion = defn.get("motion") if isinstance(defn.get("motion"), dict) else {}
@@ -390,6 +567,13 @@ def _face_motion(defn: dict, bodies: int | None, faces: int | None) -> FaceMotio
         faces_kind=str(operand.get("kind") or "unknown"),
         state_faces=faces or 0,
         state_bodies=bodies or 0,
+        faces=tuple(moved)
+        if isinstance(moved := operand.get("faces"), list) and all(isinstance(f, str) for f in moved)
+        else (),
+        distance_param=motion.get("parameter") if isinstance(motion.get("parameter"), str) else None,
+        face_surfaces=_surfaces(operand.get("surfaces")),
+        face_bodies=tuple(str(b or "") for b in operand.get("bodies") or []),
+        heal=defn.get("heal") != "open",
     )
 
 
@@ -399,16 +583,24 @@ def _body_op(defn: dict, kind: str) -> BodyOp:
     operand = operand if isinstance(operand, dict) else {}
     value = operand.get("value") if isinstance(operand.get("value"), dict) else {}
     bodies = value.get("bodies") if isinstance(value.get("bodies"), list) else []
-    tool = defn.get("tool") if isinstance(defn.get("tool"), dict) else {}
-    tool_value = tool.get("value") if isinstance(tool.get("value"), dict) else {}
-    plane = tool_value.get("plane")
+    tool = _dict(defn.get("tool"))
+    frame = _dict(_dict(tool.get("value")).get("frame"))
+    origin, normal = _vec3(frame.get("origin")), _vec3(frame.get("normal"))
+    pieces = [_dict(p) for p in defn.get("pieces") or []]
     return BodyOp(
         kind=kind,
         operand_kind=str(operand.get("kind") or "unknown"),
         operand_bodies=len([b for b in bodies if isinstance(b, str)]),
         mode=str(defn.get("mode") or ""),
         tool_kind=str(tool.get("kind") or ""),
-        tool_plane=str(plane) if isinstance(plane, str) else "",
+        targets=(
+            tuple(b for b in bodies if isinstance(b, str))
+            if kind == "split_body" and operand.get("kind") == "resolved"
+            else ()
+        ),
+        tool_frame=(origin, normal) if origin and normal else None,
+        tool_datum=_item_of(frame.get("datum")),
+        pieces=tuple((p["body"], _vec3(p.get("point"))) for p in pieces if isinstance(p.get("body"), str)),
     )
 
 
@@ -420,11 +612,35 @@ def _pattern(defn: dict) -> Pattern:
     value = first.get("value") if isinstance(first.get("value"), dict) else {}
     inner = value.get("value") if isinstance(value.get("value"), dict) else {}
     bodies = inner.get("bodies") if isinstance(inner.get("bodies"), list) else []
+    faces = _dict(defn.get("faces"))
+    axis = _dict(pattern.get("axis"))
+    added, held = _dict(defn.get("added")), _dict(defn.get("held"))
     return Pattern(
         form=str(pattern.get("form") or "unknown"),
         pattern_kind=str(pattern.get("kind") or "unknown"),
         seed_kind=str(first.get("kind") or "unknown"),
         seed_bodies=tuple(str(b) for b in bodies if isinstance(b, str)),
+        seed_features=tuple(
+            item for item in (_item_of(f) for f in inner.get("features") or []) if item is not None
+        ),
+        mirror_origin=_vec3(pattern.get("origin")),
+        mirror_normal=_vec3(pattern.get("normal")),
+        join=pattern.get("join") is True,
+        seed_faces=tuple(str(f) for f in faces.get("faces") or [] if isinstance(f, str)),
+        seed_face_surfaces=_surfaces(faces.get("surfaces")),
+        seed_face_bodies=tuple(str(b or "") for b in faces.get("bodies") or []),
+        seed_face_maker=_item_of(faces.get("maker")),
+        axis_origin=_vec3(axis.get("origin")),
+        axis_direction=_vec3(axis.get("direction")),
+        count=_number(pattern.get("count")),
+        count_param=pattern.get("count_param") if isinstance(pattern.get("count_param"), str) else None,
+        angle_rad=_number(pattern.get("angle")),
+        angle_param=pattern.get("angle_param") if isinstance(pattern.get("angle_param"), str) else None,
+        sides=pattern.get("sides") if isinstance(pattern.get("sides"), str) else None,
+        new_surfaces=_surfaces(added.get("surfaces")) if added else None,
+        new_surface_bodies=tuple(str(b or "") for b in added.get("bodies") or []),
+        held_surfaces=_surfaces(held.get("surfaces")),
+        held_surface_bodies=tuple(str(b or "") for b in held.get("bodies") or []),
     )
 
 
@@ -440,7 +656,9 @@ def _loft(defn: dict) -> Loft:
     path = guidance.get("path")
     return Loft(
         sections=tuple(
-            LoftSection(str(s.get("kind") or "unknown"), str(s.get("value") or ""))
+            LoftSection(
+                str(s.get("kind") or "unknown"), str(s.get("value") or ""), _region_picks(s.get("picks"))
+            )
             for s in (sections if isinstance(sections, list) else [])
             if isinstance(s, dict)
         ),
@@ -452,6 +670,59 @@ def _loft(defn: dict) -> Loft:
         ruled=bool(defn.get("ruled")),
         linearize=bool(defn.get("linearize")),
     )
+
+
+def _boundary_use(use: dict) -> BoundaryUse | None:
+    entity, ends = use.get("entity"), use.get("ends")
+    if not isinstance(entity, str):
+        return None
+    points = None
+    if isinstance(ends, list) and len(ends) == 2:
+        read = [
+            (_number(p[0]), _number(p[1])) if isinstance(p, list) and len(p) == 2 else (None, None)
+            for p in ends
+        ]
+        if all(u is not None and v is not None for u, v in read):
+            points = ((read[0][0], read[0][1]), (read[1][0], read[1][1]))
+    index, count = use.get("fragment_index"), use.get("fragment_count")
+    return BoundaryUse(
+        entity=entity,
+        reversed=use.get("reversed") if isinstance(use.get("reversed"), bool) else None,
+        fragment_index=index if isinstance(index, int) and not isinstance(index, bool) else None,
+        fragment_count=count if isinstance(count, int) and not isinstance(count, bool) else None,
+        ends=points,  # type: ignore[arg-type]
+    )
+
+
+def _ring(value: object) -> tuple[BoundaryUse, ...]:
+    uses = [_boundary_use(u) for u in value if isinstance(u, dict)] if isinstance(value, list) else []
+    return tuple(u for u in uses if u is not None)
+
+
+def _region_picks(value: object) -> tuple[RegionPick, ...]:
+    """The regions the file picks for a profile, each with its rings as the file lists them."""
+    picks = []
+    for pick in value if isinstance(value, list) else []:
+        if not isinstance(pick, dict) or not isinstance(pick.get("sketch"), str):
+            continue
+        holes = pick.get("holes")
+        picks.append(
+            RegionPick(
+                pick["sketch"],
+                _ring(pick.get("outer")),
+                tuple(_ring(h) for h in holes) if isinstance(holes, list) else (),
+            )
+        )
+    return tuple(picks)
+
+
+def _face_plane(side: dict) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    """The plane a `to_face` side stops at, as its point and normal, when the file gives one."""
+    plane = side.get("plane") if side.get("kind") == "to_face" else None
+    origin, normal = (
+        (_vec3(plane.get("origin")), _vec3(plane.get("normal"))) if isinstance(plane, dict) else (None, None)
+    )
+    return (origin, normal) if origin and normal else None
 
 
 def _extrude(
@@ -468,8 +739,21 @@ def _extrude(
     if profile.get("kind") == "sketch" and isinstance(profile.get("value"), str):
         value = {"sketch": profile["value"]}
     extent = defn.get("extent", {})
-    termination = (extent.get("side") or {}).get("termination") or {}
+    # A two-sided extent states its first side, along the direction, and its second, the other way.
+    first = extent.get("first") if extent.get("kind") == "two_sided" else extent.get("side")
+    termination = (first or {}).get("termination") or {}
+    second = (
+        (extent.get("second") or {}).get("termination") or {} if extent.get("kind") == "two_sided" else {}
+    )
     length = termination.get("length") if termination.get("kind") == "blind" else None
+    # Where the extrude starts: CADIR 11 names it, IR 10 did not and always started on the plane.
+    start = defn.get("start") if isinstance(defn.get("start"), dict) else {"kind": "profile_plane"}
+    offset = _number(start.get("length"))
+    second_length = second.get("length") if second.get("kind") == "blind" else None
+    # A face profile: a point inside each face, its outward normal and its body (`_face_profile`).
+    held = [_dict(h) for h in value.get("held") or []] if profile.get("kind") == "historical_faces" else []
+    if not all(_vec3(h.get("point")) and _vec3(h.get("normal")) for h in held):
+        held = []
     trimmed = _trimmed_regions(value)
     to_face: tuple[tuple[float, float, float], ...] = ()
     face = termination.get("face") if termination.get("kind") == "to_face" else None
@@ -487,12 +771,46 @@ def _extrude(
         extent_kind=extent.get("kind", "unknown"),
         termination=termination.get("kind", "unknown"),
         length_mm=float(length) if length is not None else None,
+        distance_param=termination.get("parameter")
+        if isinstance(termination.get("parameter"), str)
+        else None,
+        second_termination=second.get("kind", "none"),
+        second_length_mm=float(second_length) if second_length is not None else None,
+        second_distance_param=second.get("parameter") if isinstance(second.get("parameter"), str) else None,
+        backward_sides=(termination.get("backward") is True, second.get("backward") is True),
+        whole_length=extent.get("whole_length") is True,
+        origin_kind=str(start.get("kind") or "unknown"),
+        start_offset_mm=offset or 0.0,
+        start_offset_param=start.get("parameter") if isinstance(start.get("parameter"), str) else None,
+        start_offset_negated=bool(start.get("negated")),
         to_face_points=to_face,
+        to_face_plane=_face_plane(termination),
+        second_to_face_plane=_face_plane(second),
+        to_face_surface=_surfaces([termination.get("surface")])[0]
+        if isinstance(termination.get("surface"), dict)
+        else None,
+        to_face_body=_name(termination.get("body")),
+        to_face_extended=termination.get("extend") is True,
         regions=_regions(value),
         trimmed_regions=len(trimmed),
         trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
         region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+        region_picks=_region_picks(value.get("picks")),
+        face_points=tuple(_vec3(h.get("point")) for h in held),
+        face_normals=tuple(_vec3(h.get("normal")) for h in held),
+        face_bodies=tuple(str(h.get("body") or "") for h in held),
+        face_rings=tuple(tuple(tuple(tuple(p) for p in ring) for ring in h.get("rings") or ()) for h in held),
         selection_count=_selection_count(value, groups),
+        sheet=defn.get("body") == "sheet",
+        target_bodies=tuple(str(b) for b in defn.get("targets") or [] if isinstance(b, str)),
+        curve_groups=tuple(
+            tuple(str(c) for c in group if isinstance(c, str))
+            for group in value.get("groups") or []
+            if isinstance(group, list)
+        ),
     )
 
 
@@ -526,6 +844,7 @@ def _revolve(defn: dict) -> Revolve:
         value = {"sketch": profile["value"]}
     axis = _dict(construction.get("axis"))
     extent = _dict(construction.get("extent"))
+    trimmed = _trimmed_regions(value)
     termination = _dict(extent.get("termination"))
     return Revolve(
         construction=construction.get("state", "unknown"),
@@ -538,6 +857,86 @@ def _revolve(defn: dict) -> Revolve:
         axis_origin=_vec_of(axis.get("origin")),
         axis_direction=_vec_of(axis.get("direction")),
         solid=bool(construction.get("solid")),
+        regions=_regions(value),
+        trimmed_regions=len(trimmed),
+        trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
+        region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+        **_output_shape(defn.get("output_shape")),
+    )
+
+
+def _output_shape(shape: object) -> dict:
+    """The output body's analytic face counts and cylinder radii, as `Revolve` keeps them."""
+    if not isinstance(shape, dict) or not isinstance(shape.get("kinds"), dict):
+        return {}
+    kinds = tuple(sorted((str(k), int(n)) for k, n in shape["kinds"].items() if isinstance(n, int)))
+    radii = tuple(float(r) for r in shape.get("cylinders") or [] if isinstance(r, (int, float)))
+    return {"output_kinds": kinds, "output_cylinders": tuple(sorted(radii))}
+
+
+def _sweep(defn: dict) -> Sweep:
+    """A Sweep as the file states it: its profile's regions (as a revolve's), its path and controls."""
+    profile = _dict(defn.get("profile"))
+    value = _dict(profile.get("value"))
+    path = _dict(defn.get("path"))
+    trimmed = _trimmed_regions(value)
+    return Sweep(
+        profile_kind=str(profile.get("kind") or "unknown"),
+        sketch=_name(value.get("sketch")),
+        path_kind=str(path.get("kind") or "unknown"),
+        path_entities=tuple(str(e) for e in path.get("entities") or []),
+        path_points=tuple(p for p in (_vec3(q) for q in path.get("points") or []) if p is not None),
+        path_bodies=tuple(str(b or "") for b in path.get("bodies") or []),
+        along=_number(defn.get("along")),
+        against=_number(defn.get("against")),
+        orientation=str(defn.get("orientation") or "unknown"),
+        other_controls=tuple(str(c) for c in defn.get("other_controls") or []),
+        guides=int(defn.get("guides") or 0),
+        op=str(defn.get("op") or "unknown"),
+        targets=tuple(str(t) for t in defn.get("targets") or []),
+        solid=defn.get("solid") is True,
+        regions=_regions(value),
+        trimmed_regions=len(trimmed),
+        trimmed_boundaries=tuple(_boundary(r) for r in trimmed),
+        trimmed_holes=tuple(
+            tuple(_boundary({"outer_boundary": h}) for h in r.get("hole_boundaries") or []) for r in trimmed
+        ),
+        region_count=len(value.get("regions") or []) if isinstance(value.get("regions"), list) else 0,
+    )
+
+
+def _form(defn: dict) -> Form:
+    return Form(
+        points=tuple(tuple(map(float, p)) for p in defn.get("points") or []),
+        faces=tuple(tuple(f) for f in defn.get("faces") or []),
+        unread=str(defn.get("unread") or ""),
+    )
+
+
+def _patch(defn: dict) -> Patch:
+    edges = [_dict(e) for e in defn.get("edges") or []]
+    return Patch(
+        bounds=str(defn.get("bounds") or "unknown"),
+        edge_points=tuple(
+            tuple(p for p in (_vec3(q) for q in e.get("points") or []) if p is not None) for e in edges
+        ),
+        edge_bodies=tuple(_name(e.get("body")) for e in edges),
+        inner_loops=int(defn.get("inner_loops") or 0),
+        passing=defn.get("passing") is True,
+        surface=_name(defn.get("surface")),
+    )
+
+
+def _stitch(defn: dict) -> Stitch:
+    solid = defn.get("solid")
+    return Stitch(
+        bodies=_ids(defn.get("bodies")),
+        tolerance=_number(defn.get("tolerance")),
+        tolerance_param=_name(defn.get("tolerance_parameter")),
+        solid=solid if isinstance(solid, bool) else None,
     )
 
 
@@ -804,6 +1203,9 @@ def _model_parameters(model: dict) -> dict[str, ModelParameter]:
             expression=p["expression"] if isinstance(p.get("expression"), str) else "",
             kind=kind if isinstance(kind, str) else "",
             value=_number(value.get("value")),
+            refs=tuple(str(r) for r in p.get("refs") or []),
+            role=p.get("role") or "",
+            unit=p.get("unit") or "",
         )
     return out
 
@@ -828,14 +1230,37 @@ def _foreign(ident: str) -> bool:
 
 
 def parse_cadir(data: dict) -> CadirParts:
+    """A cadmpeg dump read into the parts of the design; only the IR cadmpeg 0.7 writes is accepted.
+
+    The dump is first translated into the reader's internal record shape (`cadir11.translate`), and
+    `parse_records` reads that. A dump in another IR is refused rather than read as an empty design.
+    """
+    version = data.get("ir_version")
+    if version != CADIR_VERSION:
+        raise ValueError(
+            f"cadmpeg wrote its dump in IR {version}; this converter reads IR {CADIR_VERSION}, "
+            "which cadmpeg 0.7 writes (0.6 and older write IR 10)"
+        )
+    return parse_records(translate(data))
+
+
+def parse_records(data: dict) -> CadirParts:
+    """The parts of a design, from the reader's internal record shape (see `cadir11`)."""
     model = data["model"]
     entities: dict[str, list[SketchEntity]] = {}
     for e in model.get("sketch_entities", []):
         geometry = e.get("geometry", {})
         entities.setdefault(e["sketch"], []).append(
-            SketchEntity(e["id"], geometry.get("kind", "unknown"), bool(e.get("construction")), geometry)
+            SketchEntity(
+                e["id"],
+                geometry.get("kind", "unknown"),
+                bool(e.get("construction")),
+                geometry,
+                derived=e.get("derived") is True,
+            )
         )
     parameters = _model_parameters(model)
+    measured = {p.get("id") for p in model.get("parameters") or [] if _dict(p).get("driven") is True}
     constraints: dict[str, list[SketchConstraint]] = {}
     dimensions: dict[str, list[SketchDimension]] = {}
     for c in model.get("sketch_constraints", []):
@@ -847,7 +1272,14 @@ def parse_cadir(data: dict) -> CadirParts:
             ident, negated = named
             found = parameters.get(ident)
             dimensions.setdefault(c["sketch"], []).append(
-                SketchDimension(kind, found.name if found else "", defn, negated, _foreign(ident))
+                SketchDimension(
+                    kind,
+                    found.name if found else "",
+                    defn,
+                    negated,
+                    _foreign(ident),
+                    driven=ident in measured,
+                )
             )
             continue
         constraints.setdefault(c["sketch"], []).append(SketchConstraint(kind, defn))
@@ -882,6 +1314,7 @@ def parse_cadir(data: dict) -> CadirParts:
         pool.sort()
     raw_features = sorted(model.get("features", []), key=lambda f: f["ordinal"])
     edge_points = _edge_points(model)
+    edge_bodies = _edge_bodies(model)
     face_boundaries = _face_boundaries(model)
     state_bodies = _state_bodies(model)
     state_faces = _state_faces(model)
@@ -917,6 +1350,9 @@ def parse_cadir(data: dict) -> CadirParts:
                 definition_kind=kind if isinstance(kind, str) else "",
                 suppressed=bool(f.get("suppressed")),
                 outputs=outputs,
+                outputs_known=f.get("outputs_known") is True,
+                output_shells=tuple(f.get("output_shells") or ()),
+                outputs_changed=tuple(f.get("outputs_changed") or ()),
                 sketch=(
                     (defn.get("sketch") or {}).get("sketch")
                     if kind == "sketch"
@@ -945,23 +1381,42 @@ def parse_cadir(data: dict) -> CadirParts:
                         state_bodies.get(str(f.get("id") or "")),
                         state_faces.get(str(f.get("id") or "")),
                     )
-                    if kind == "move_face"
+                    if kind in ("move_face", "delete_faces")
                     else None
                 ),
-                edge_op=_edge_op(defn, edge_points),
+                edge_op=_edge_op(defn, edge_points, edge_bodies),
                 shell=_shell(defn, face_boundaries) if kind == "shell" else None,
+                draft=_draft(defn) if kind == "draft" else None,
+                thread=_thread(defn) if kind == "thread" else None,
+                sweep=_sweep(defn) if kind == "sweep" else None,
+                form=_form(defn) if kind == "form" else None,
+                patch=_patch(defn) if kind == "patch" else None,
+                stitch=_stitch(defn) if kind == "knit" else None,
                 primitive=_dict(defn.get("solid")) if kind == "primitive" else None,
+                meshes=_meshes(defn) if kind == "mesh_base_feature" else (),
+                sketches_held=defn.get("sketches") if kind == "base_feature" else None,
+                frozen=tuple(FrozenPiece(**piece) for piece in defn.get("frozen") or ()),
                 item=_item_of(f.get("id")),
             )
         )
     bodies = [
         Body(b["id"], bool(b.get("visible", True)), b.get("name") or None) for b in model.get("bodies", [])
     ]
+    # A feature's own parameters, by cadmpeg's owner: the same rule places a sketch's below.
+    of_feature: dict[str, list[str]] = {}
+    for p in parameters.values():
+        if p.owner is not None and not _foreign(p.id):
+            of_feature.setdefault(p.owner, []).append(p.name)
+    named = [f for f in raw_features if "name" in f]
+    features = [
+        replace(feature, parameters=tuple(of_feature.get(str(f.get("id")), ())))
+        for f, feature in zip(named, features)
+    ]
     # Which sketch each feature holds, read or derived the same way `Feature.sketch` is, so a
     # parameter's owner names a sketch.
     holds = {
         str(f.get("id")): sketch
-        for f, feature in zip((f for f in raw_features if "name" in f), features)
+        for f, feature in zip(named, features)
         if (sketch := feature.sketch) is not None
     }
     owned: dict[str, list[str]] = {}

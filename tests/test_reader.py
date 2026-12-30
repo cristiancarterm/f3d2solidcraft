@@ -29,7 +29,8 @@ def test_cadir_timeline(cadir):
 
 def test_cadir_extrudes(cadir):
     by_name = {f.name: f for f in cadir.features}
-    e1 = by_name["Extrude 1"].extrude
+    # CADIR 11 gives the names Fusion stores (`Extrude1`); IR 10 gave its display names (`Extrude 1`).
+    e1 = by_name["Extrude1"].extrude
     # cadmpeg 0.6.8 describes this one as a region, not as a profile index: `sketch_regions` with
     # one **trimmed** region — a boundary of entity segments rather than loops of the sketch, so it
     # names neither a loop to translate nor an index to resolve. What the boundary itself says, and
@@ -41,19 +42,22 @@ def test_cadir_extrudes(cadir):
     assert e1.extent_kind == "one_sided"
     assert e1.length_mm == pytest.approx(50.0)
     assert e1.reversed is False
-    e5 = by_name["Extrude 5"].extrude
+    e5 = by_name["Extrude5"].extrude
     assert e5.reversed is True and e5.length_mm == pytest.approx(15.0)
-    assert by_name["Extrude 7"].extrude.profile_kind == "historical_faces"
+    assert by_name["Extrude7"].extrude.profile_kind == "historical_faces"
 
 
 def test_cadir_sketches(cadir):
     assert len(cadir.sketches) == 8
     s1 = cadir.sketches[cadir.features[0].sketch]
     assert s1.frame.normal == (0.0, 0.0, 1.0)
-    assert len(s1.profiles) == 4
+    # CADIR 11 lists no loops of a sketch, only the regions features pick: this one's are trimmed.
+    assert len(s1.profiles) == 0
     kinds = Counter(e.kind for s in cadir.sketches.values() for e in s.entities)
-    assert kinds == {"point": 32, "line": 20, "circle": 4}
-    assert len(cadir.bodies) == 5
+    # 8 points fewer than IR 10: it gave each sketch an origin marker CADIR 11 does not list.
+    assert kinds == {"point": 24, "line": 20, "circle": 4}
+    # The one body of the finished design: the two wires the file keeps beside it are none.
+    assert len(cadir.bodies) == 1
 
 
 def test_fusion_parameters(sample_f3d):
@@ -69,8 +73,8 @@ def test_fusion_parameters(sample_f3d):
 
 def test_read_design_merges_sources(design):
     by_name = {f.name: f for f in design.features}
-    assert by_name["Extrude 1"].extrude.distance_param == "d5"
-    assert by_name["Extrude 1"].parameters == ("d5", "d6")
+    assert by_name["Extrude1"].extrude.distance_param == "d5"
+    assert by_name["Extrude1"].parameters == ("d5", "d6")
     first_sketch = design.sketches[design.features[0].sketch]
     assert [p.name for p in first_sketch.dimensions] == ["d1", "d2", "d3", "d4"]
     assert design.warnings == []
@@ -119,14 +123,18 @@ def test_two_distance_chamfer_keeps_its_angle_in_radians(corpus_design):
 
 
 def test_fillets_sharing_a_name_each_carry_their_own_spec(corpus_design):
-    # Three distinct Fillet features of this file are all named "Fillet 3" (different occurrences),
-    # so a {name: feature} map silently drops two of them; later tasks must key by ordinal.
+    # Distinct Fillet features of this file share a name (one per component the case is built in),
+    # so a {name: feature} map silently drops some of them; later tasks must key by ordinal. CADIR 11
+    # gives the names the user stored, and five fillets where IR 10 read three.
     design = corpus_design("Caja parametrica v2.f3d")
     fillets = [f for f in design.features if f.tag == "Fillet"]
-    assert [f.name for f in fillets] == ["Fillet 3", "Fillet 3", "Fillet 3"]
+    names = ["Corner Fillet", "Corner Fillet", "Chamfer Fillet", "Chamfer Fillet", "Fillet3"]
+    assert [f.name for f in fillets] == names
     assert all(f.edge_op is not None and f.edge_op.kind == "fillet" for f in fillets)
     assert sorted(f.edge_op.value for f in fillets) == [
         pytest.approx(0.75),
+        pytest.approx(2.0),
+        pytest.approx(2.0),
         pytest.approx(4.6),
         pytest.approx(4.6),
     ]
@@ -245,14 +253,14 @@ def test_selection_count_sums_the_members_of_every_group():
 @pytest.mark.parametrize(
     "native", [None, {}, {"f3d": None}, {"f3d": {"design_extrude_selection_groups": None}}]
 )
-def test_parse_cadir_survives_a_missing_selection_group_index(native):
-    from f3d2solidcraft.reader.cadir import parse_cadir
+def test_parse_records_survives_a_missing_selection_group_index(native):
+    from f3d2solidcraft.reader.cadir import parse_records
 
-    assert parse_cadir({"model": {}, "native": native}).features == []
+    assert parse_records({"model": {}, "native": native}).features == []
 
 
 def test_selection_groups_without_an_id_are_skipped_instead_of_raising():
-    from f3d2solidcraft.reader.cadir import parse_cadir
+    from f3d2solidcraft.reader.cadir import parse_records
 
     data = {
         "model": {
@@ -269,7 +277,7 @@ def test_selection_groups_without_an_id_are_skipped_instead_of_raising():
         },
         "native": {"f3d": {"design_extrude_selection_groups": [{"members": [1]}, "nope"]}},
     }
-    assert parse_cadir(data).features[0].extrude.selection_count == 0
+    assert parse_records(data).features[0].extrude.selection_count == 0
 
 
 def test_parameters_are_read_whichever_record_preamble_the_document_uses(tools, sample_f3d, tmp_path):
@@ -359,3 +367,16 @@ def test_the_user_parameter_records_ezf3d_cannot_read_are_read_here():
     assert by_name["LatchCutoutAngle"].value_mm is None
     # and the formulas, as written
     assert by_name["X_ComputedHingeThickness"].expression == "max(HingeDiameter / 2 + 1.5 mm; HingeThickness)"
+
+
+def test_a_dump_in_an_ir_this_reader_does_not_know_is_refused():
+    """The reader reads IR 11, which cadmpeg 0.7 writes; IR 10 (cadmpeg 0.6) is a different layout.
+
+    Read as the other IR either one gives a design with nothing in it, and a conversion that rebuilt
+    nothing and only said so in its verification. The IR is named in the dump, so it is checked.
+    """
+    with pytest.raises(ValueError, match="IR 10.*cadmpeg 0.7"):
+        parse_cadir({"ir_version": "10", "model": {"features": [{"id": "f1"}]}})
+    with pytest.raises(ValueError, match="IR None"):
+        parse_cadir({"model": {}})
+    assert parse_cadir({"ir_version": "11", "model": {}, "design": {}}).features == []

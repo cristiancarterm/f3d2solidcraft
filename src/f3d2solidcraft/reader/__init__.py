@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
 from f3d2solidcraft.model import Design, Parameter
 from f3d2solidcraft.reader.cadir import CadirParts, _foreign, dump_cadir, parse_cadir
+from f3d2solidcraft.reader.freeze import freeze_base_features
 from f3d2solidcraft.reader.fusion import read_fusion
 from f3d2solidcraft.reader.locale import LABELS, normalize_labels
 
@@ -62,6 +64,29 @@ def _sketch_dimensions(
     return out
 
 
+def _with_listed(read: list[Parameter], cad: CadirParts) -> list[Parameter]:
+    """The parameters ezf3d read, then the ones only cadmpeg lists, spelt as Fusion spells them.
+
+    ezf3d walks the file's table and leaves out the entries whose record it cannot read: read on a
+    private design, every plain number (a pattern's count, a sweep's share of its path), 14 of 153.
+    cadmpeg writes a unit in brackets and a name as `$0`, a reference by id.
+    """
+    known = {p.name for p in read}
+    names = {ident: p.name for ident, p in cad.parameters.items()}
+    out = list(read)
+    for p in cad.parameters.values():
+        if p.name in known or _foreign(p.id) or not p.expression:
+            continue
+        known.add(p.name)
+        spelt = re.sub(r"\[([^\]]+)\]", r" \1", p.expression)
+        for at, ref in enumerate(p.refs):
+            spelt = re.sub(rf"\${at}(?!\d)", names.get(ref, f"${at}"), spelt)
+        if "$" in spelt:
+            continue  # it names a parameter the file does not list
+        out.append(Parameter(p.name, spelt, p.role, p.unit, p.value if p.kind == "length" else None))
+    return out
+
+
 def read_design(f3d: Path, cadmpeg: Path, workdir: Path) -> Design:
     decodable, counts, warnings = normalize_labels(f3d, workdir)
     try:
@@ -74,15 +99,19 @@ def read_design(f3d: Path, cadmpeg: Path, workdir: Path) -> Design:
     finally:
         if decodable != f3d:
             decodable.unlink(missing_ok=True)
+    cad.features = freeze_base_features(cad.features, cadmpeg, workdir)
     substituted = {LABELS[es]: es for es in counts}
     if cad.not_features:
         warnings.append(
             f"{len(cad.not_features)} record(s) of the features array are not timeline features "
             f"and were skipped: they carry no name ({', '.join(cad.not_features[:3])})"
         )
-    # Each feature is paired with its parameter record by the timeline item cadmpeg's id ends in,
-    # and only where the record's label is the feature's: a pairing the two readers do not agree on
-    # leaves the feature without parameters, counted, rather than bound to the wrong numbers.
+    # A feature owns the parameters cadmpeg says it does. A file whose dump lists none falls back on
+    # ezf3d's record of the feature, paired by the timeline item cadmpeg's id ends in and only where the
+    # record's label is the feature's: a pairing the two readers do not agree on leaves the feature
+    # without parameters, counted, rather than bound to the wrong numbers.
+    parameters = _with_listed(fusion.parameters, cad)
+    roles = {p.name: p.role for p in parameters}
     claims = Counter(f.item for f in cad.features if f.item is not None)
     features = []
     sketches = dict(cad.sketches)
@@ -91,24 +120,21 @@ def read_design(f3d: Path, cadmpeg: Path, workdir: Path) -> Design:
     for f in cad.features:
         record = fusion.by_item.get(f.item) if f.item is not None and claims[f.item] == 1 else None
         paired = record is not None and _same_label(record[0], f.tag)
-        owned = record[1] if paired else ()
-        if not paired:
+        owned = f.parameters if cad.parameters else tuple(p.name for p in record[1]) if paired else ()
+        if not paired and not cad.parameters:
             unpaired.append(f.name)
         extrude = f.extrude
         if extrude is not None:
-            along = next((p.name for p in owned if p.role == "AlongDistance"), None)
-            extrude = dataclasses.replace(extrude, distance_param=along)
+            along = next((name for name in owned if roles.get(name) == "AlongDistance"), None)
+            extrude = dataclasses.replace(extrude, distance_param=along or extrude.distance_param)
         if paired and f.sketch in sketches:
-            positional[f.sketch] = owned
+            positional[f.sketch] = record[1]
         features.append(
             dataclasses.replace(
-                f,
-                name=_restore_label(f.name, substituted),
-                extrude=extrude,
-                parameters=tuple(p.name for p in owned),
+                f, name=_restore_label(f.name, substituted), extrude=extrude, parameters=owned
             )
         )
-    for sid, dimensions in _sketch_dimensions(cad, fusion.parameters, positional).items():
+    for sid, dimensions in _sketch_dimensions(cad, parameters, positional).items():
         sketches[sid] = dataclasses.replace(sketches[sid], dimensions=dimensions)
     if unpaired:
         warnings.append(
@@ -117,7 +143,7 @@ def read_design(f3d: Path, cadmpeg: Path, workdir: Path) -> Design:
         )
     return Design(
         source=str(f3d),
-        parameters=fusion.parameters,
+        parameters=parameters,
         sketches=sketches,
         features=features,
         bodies=cad.bodies,

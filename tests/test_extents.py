@@ -27,7 +27,7 @@ def test_the_engine_cuts_through_all_only_the_way_it_is_pointed(tools):
     of both halves.
     """
     with Engine(tools.solidcraft_cli) as eng:
-        eng.call("new_design", {})
+        eng.new_design()
         made = eng.execute("solid.box", {"length": 40, "width": 40, "height": 20})
         slab = made["created_bodies"][0]
         before = next(b for b in eng.body_readings([slab]) if b["name"] == slab)["volume_mm3"]

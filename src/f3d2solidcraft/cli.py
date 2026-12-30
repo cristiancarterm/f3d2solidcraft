@@ -17,23 +17,27 @@ from pathlib import Path
 
 import zstandard
 
-from f3d2solidcraft import __version__
+from f3d2solidcraft import __version__, definitions
 from f3d2solidcraft.engine import BodyUnmeasurable, CommandRefused, Engine, EngineError
 from f3d2solidcraft.fallback import apply_fallback, name_bodies, original_step
-from f3d2solidcraft.mappers import MAPPERS
+from f3d2solidcraft.mappers import MAPPERS, fonts
 from f3d2solidcraft.mappers.components import reconcile_components
+from f3d2solidcraft.model import Design
 from f3d2solidcraft.oracle import Oracle, OracleUnavailable, PlacementsUnmeasurable
 from f3d2solidcraft.paint import paint_native
 from f3d2solidcraft.reader import read_design
-from f3d2solidcraft.replay import replay
+from f3d2solidcraft.replay import ReplayResult, replay
 from f3d2solidcraft.report import build_report, summary
 from f3d2solidcraft.tools import ToolFailed, ToolMissing, Tools, find_tools, long_path, tool_version
 from f3d2solidcraft.verify import (
     Verification,
-    check_rebuild,
+    check_reopened,
     compare,
-    driving_parameter,
+    exercise_parameters,
+    measure_shapes,
     original_bodies,
+    settle_by_fusion,
+    settle_by_shape,
 )
 from f3d2solidcraft.visibility import hide_what_fusion_hides
 
@@ -60,9 +64,9 @@ def _in_engine(
     tmp: Path,
     tools: Tools,
     strict: bool,
-    step_warnings: list[str],
     unmeasurable: set[str],
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
 ) -> tuple:
     """The whole engine half of a conversion, in the one engine process of the run.
 
@@ -74,9 +78,9 @@ def _in_engine(
     refuses to save to a network path (`\\\\server\\share\\...`) whatever it is allowed, so the
     converter copies the file to the user's folder itself (`convert`).
     """
-    with Engine(tools.solidcraft_cli, [tmp]) as eng:
+    with Engine(tools.solidcraft_cli, [tmp, *fonts.folders_for(design)]) as eng:
         eng.unmeasurable = set(unmeasurable)
-        eng.call("new_design", {"name": out.stem})
+        eng.new_design(out.stem)
         # Without the original to ask, the conversion still runs: every feature that
         # needs inference simply falls back, as it did before M1.
         oracle_warnings: list[str] = []
@@ -89,11 +93,12 @@ def _in_engine(
         # dies keeps its own error (`Oracle.__exit__` only swallows a failed delete then),
         # while on success a failed delete still aborts instead of saving the reference.
         with oracle if oracle is not None else contextlib.nullcontext():
-            result, ctx = replay(design, eng, oracle, progress=progress)
+            result, ctx = replay(design, eng, oracle, progress=progress, max_regions=max_regions)
+            say_what_fusion_gave(design, result)
             # The reference the oracle already read *is* the original, so the verification
             # takes its view of it from there instead of opening the STEP again at the end.
             original = _reference_reading(oracle)
-        fallback_warnings = step_warnings + oracle_warnings + apply_fallback(ctx, result, step, original)
+        fallback_warnings = oracle_warnings + apply_fallback(ctx, result, step, original)
         # Right after the import, so everything below reads the names the design gives its
         # bodies rather than the STEP export's: the rebuild check and the measurement the
         # verification reports, the component reconciliation and the visibility replay.
@@ -101,8 +106,7 @@ def _in_engine(
         # The bodies that stayed native lost nothing to the import but their colour, which the
         # import's STEP carries and the replay does not: put back the one Fusion binds to them.
         fallback_warnings += paint_native(ctx, result)
-        rebuild_parameter = driving_parameter(ctx, result)
-        rebuild_error = check_rebuild(ctx, result)
+        exercise = exercise_parameters(eng)
         # The placements the measurement below stands for, counted off the component graph: one
         # `component.list`, nothing measured.
         measured_placements = eng.placements_by_body()
@@ -123,7 +127,7 @@ def _in_engine(
         # So the placements are counted again right before the save, from the same free listing,
         # and anything lost is the verification's to report rather than the file's to hide.
         placements_lost = dict(measured_placements - eng.placements_by_body())
-        eng.call("save", {"path": str(saved)})
+        eng.save(saved)
         if original is None:
             # No oracle, or it stopped answering: read the original the long way. Opening
             # the STEP replaces the design in the session, so it happens after the save.
@@ -136,6 +140,10 @@ def _in_engine(
                 # is what solidcraft 0.40.0-rc.3 made it do on
                 # `corpus-07` (spec section 124).
                 fallback_warnings.append(f"the original could not be read to verify against: {exc.message}")
+        # The file as whoever opens it finds it. It replaces the design in the session, so only what is
+        # measured on that reopened file comes after it.
+        reopened = check_reopened(eng, saved, converted)
+        shapes = measure_shapes(eng, step, original, converted) if original is not None else {}
         # Read before the oracle's own numbers go out of scope: what the conversion spent of it
         # belongs in the report, so the next question about the budget is answerable from a run
         # that already happened instead of from a patch that counts by hand (spec section 131).
@@ -153,11 +161,40 @@ def _in_engine(
             original,
             converted,
             fallback_warnings,
-            rebuild_parameter,
-            rebuild_error,
+            exercise,
             budget,
             placements_lost,
+            reopened,
+            shapes,
         )
+
+
+def say_what_fusion_gave(design: Design, result: ReplayResult) -> None:
+    """Put on each feature's row of the report the parts of it that came from Fusion, not the file."""
+    given = {f.ordinal: f.from_fusion for f in design.features if f.from_fusion}
+    for row in result.features:
+        if row.ordinal in given:
+            row.warnings.insert(0, f"from Fusion, unread in the file: {', '.join(given[row.ordinal])}")
+
+
+def _defined(design: Design, f3d: Path, source: Path | None) -> Design:
+    """The design with the definitions Fusion gives of what the file leaves opaque, where asked for."""
+    sidecar = definitions.find(source, f3d) if source is not None else None
+    if sidecar is None:
+        return design
+    data = definitions.load(sidecar)
+    laid = definitions.overlay(design, data)
+    filled = sum(1 for f in laid.features if f.from_fusion)
+    laid.measured_by_fusion = data.get("bodies") or []
+    laid.warnings.append(f"{filled} feature(s) completed from Fusion's own definitions ({sidecar.name})")
+    return laid
+
+
+def _unverified(design: Design) -> str:
+    """Why there was no original to compare with: a design with no solid has none to give."""
+    if not design.bodies:
+        return "the design holds no solid body (sketches or drawings only), so there is nothing to compare"
+    return "the original could not be read"
 
 
 def convert(
@@ -167,6 +204,8 @@ def convert(
     force: bool,
     tools: Tools,
     progress: Callable[[int, int, str], None] | None = None,
+    max_regions: int | None = None,
+    source: Path | None = None,
 ) -> dict:
     # Every path the engine sees is spelt out in full: on Windows it refuses an 8.3 short name, which a
     # user's own path can be as much as the temp dir below (spec of `long_path`).
@@ -185,10 +224,10 @@ def convert(
     try:
         with tempfile.TemporaryDirectory(prefix="f3d2sc-") as tmp_name:
             tmp = long_path(tmp_name)
-            design = read_design(f3d, tools.cadmpeg, tmp)
+            design = _defined(read_design(f3d, tools.cadmpeg, tmp), f3d, source)
             # left by read_design; ~25x the .f3d, so it goes as soon as possible
             cadir = tmp / "design.cadir.json"
-            step, step_warnings = original_step(tools.cadmpeg, cadir, tmp / "original.step")
+            step = original_step(tools.cadmpeg, cadir, tmp / "original.step")
             cadir.unlink()
             (tmp / "design.cadir.fidelity.json").unlink(missing_ok=True)  # cadmpeg dump writes it alongside
             # Where the engine saves: in the temp dir, which is a local folder it accepts, and in a
@@ -215,10 +254,11 @@ def convert(
                         original,
                         converted,
                         fallback_warnings,
-                        rebuild_parameter,
-                        rebuild_error,
+                        exercise,
                         budget,
                         placements_lost,
+                        reopened,
+                        shapes,
                     ) = _in_engine(
                         design,
                         step,
@@ -227,9 +267,9 @@ def convert(
                         tmp,
                         tools,
                         strict,
-                        step_warnings,
                         unmeasurable,
                         progress=progress,
+                        max_regions=max_regions,
                     )
                     break
                 except PlacementsUnmeasurable as exc:
@@ -254,11 +294,21 @@ def convert(
             verification = (
                 compare(original, converted)
                 if original is not None
-                else Verification(unverified="the original could not be read")
+                else Verification(unverified=_unverified(design))
             )
-            verification.rebuild_error = rebuild_error
+            if original is not None and not verification.ok:
+                fallback_warnings += settle_by_fusion(
+                    verification, original, converted, design.measured_by_fusion
+                )
+            fallback_warnings += settle_by_shape(verification, shapes)
+            verification.record_exercise(exercise)
             verification.placements_lost = placements_lost
-            verification.rebuild_parameter = rebuild_parameter
+            verification.reopen_errors = reopened
+            if verification.meshes:
+                fallback_warnings.append(
+                    f"{len(verification.meshes)} mesh body(ies) left out of the verification, as a STEP "
+                    f"export holds no mesh: {', '.join(verification.meshes)}"
+                )
             # Said out loud, because the verification passing while a body was never looked at is
             # exactly the thing a reader has to be able to tell apart (spec section 133).
             if verification.unmeasured_original or verification.unmeasured_converted:
@@ -372,7 +422,7 @@ def _peak_working_set(pid: int) -> int:
         kernel32.CloseHandle(handle)
 
 
-def _measured_convert(f3d: Path, out_dir: Path) -> dict:
+def _measured_convert(f3d: Path, out_dir: Path, source: Path | None = None) -> dict:
     """Convert in a child process: wall time and that process's peak memory."""
     report_path = out_dir / f"{f3d.stem}.report.json"
     log = out_dir / f"{f3d.stem}.log"
@@ -387,6 +437,7 @@ def _measured_convert(f3d: Path, out_dir: Path) -> dict:
         "--report",
         str(report_path),
         "--force",
+        *(["--definitions", str(source)] if source is not None else []),
     ]
     report_path.unlink(missing_ok=True)  # a stale report from an earlier run must never be read
     start = time.monotonic()
@@ -488,7 +539,7 @@ def _tool_notes(was: dict, now: dict) -> list[str]:
 
 
 def bench(
-    corpus: Path, out_dir: Path, baseline: Path | None, tools: Tools
+    corpus: Path, out_dir: Path, baseline: Path | None, tools: Tools, source: Path | None = None
 ) -> tuple[dict, list[str], list[str]]:
     # A bad baseline fails before any work.
     was_tools, before = _load_baseline(baseline) if baseline else ({}, {})
@@ -498,7 +549,7 @@ def bench(
         "cadmpeg": tool_version(tools.cadmpeg),
     }
     files = sorted([*corpus.rglob("*.f3d"), *corpus.rglob("*.f3z")])
-    results = {f.name: _measured_convert(f, out_dir) for f in files}
+    results = {f.name: _measured_convert(f, out_dir, source) for f in files}
     # Recorded with the numbers, not beside them: a baseline that does not carry the versions it was
     # measured on cannot be compared honestly, and a file is the only thing that outlives the run.
     (out_dir / "bench.json").write_text(
@@ -541,6 +592,18 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--report", type=Path)
     c.add_argument("--force", action="store_true")
     c.add_argument(
+        "--max-regions",
+        type=int,
+        help="most regions a sketch may hold for an opaque profile to be inferred (default 29, measured)",
+    )
+    c.add_argument(
+        "--definitions",
+        type=Path,
+        metavar="FILE|FOLDER",
+        help="what Fusion states of the features the file leaves opaque, as scripts/fusion_definitions.py "
+        "writes it: a file, or a folder holding <design>.definitions.json",
+    )
+    c.add_argument(
         "--progress",
         action="store_true",
         help="write one JSON line per feature, and one with the exit code at the end (for the desktop app)",
@@ -552,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("corpus", type=Path)
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--baseline", type=Path)
+    b.add_argument("--definitions", type=Path, metavar="FOLDER", help="as convert's, for each design")
     sub.add_parser("mcp", help="serve the converter over MCP on stdio")
     args = parser.parse_args(argv)
     if args.cmd == "mcp":
@@ -569,7 +633,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             tools = find_tools()
             if args.cmd == "bench":
-                results, regressions, notes = bench(args.corpus, args.out, args.baseline, tools)
+                results, regressions, notes = bench(
+                    args.corpus, args.out, args.baseline, tools, args.definitions
+                )
                 ok = sum(1 for r in results.values() if r.get("ok"))
                 slowest = max((r["seconds"] for r in results.values()), default=0)
                 heaviest = max((r["peak_mb"] for r in results.values()), default=0)
@@ -591,7 +657,16 @@ def main(argv: list[str] | None = None) -> int:
                 def progress(index: int, total: int, name: str) -> None:
                     _event({"event": "feature", "index": index, "total": total, "name": name})
 
-            report = convert(args.f3d, args.output, args.report, args.force, tools, progress=progress)
+            report = convert(
+                args.f3d,
+                args.output,
+                args.report,
+                args.force,
+                tools,
+                progress=progress,
+                max_regions=args.max_regions,
+                source=args.definitions,
+            )
         except (
             ToolMissing,
             ToolFailed,

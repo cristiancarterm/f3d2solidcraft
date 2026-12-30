@@ -9,16 +9,22 @@ from dataclasses import dataclass
 from f3d2solidcraft.engine import CommandRefused, roll_back, rolled_back
 from f3d2solidcraft.geometry import (
     UnsupportedGeometry,
+    _cross,
     boundary_polygon,
     direct_children,
+    distance_to_ring,
+    entity_points,
     interior_point,
+    point_in_polygon,
     polygon_area,
+    polygon_centroid,
     profile_area,
     profile_polygon,
 )
-from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, Unsupported, definition, register
+from f3d2solidcraft.mappers import JOIN_TOUCHING, Context, NoGeometry, Unsupported, definition, register
+from f3d2solidcraft.mappers.faces import found_faces
 from f3d2solidcraft.mappers.outputs import name_outputs, no_target
-from f3d2solidcraft.mappers.params import negated
+from f3d2solidcraft.mappers.params import embedded, negated
 from f3d2solidcraft.model import Feature
 from f3d2solidcraft.oracle import (
     OracleUnavailable,
@@ -41,7 +47,10 @@ TO_FACE_DUST = 1e-5
 
 
 def _to_face_distance(ctx: Context, feature: Feature) -> float:
-    """How far a `to_face` extrude goes, read off the plane of the face it stops at.
+    """How far a one-sided `to_face` extrude goes, read off the plane of the face it stops at.
+
+    CADIR 11 gives that plane outright, witnessed on the face's surface (`_plane_along`); IR 10 gave
+    the points below.
 
     The face is named through the kernel history, and that state's `edge_geometry` gives a point
     inside every edge bounding it (`Extrude.to_face_points`). Measured on `corpus-06
@@ -54,6 +63,14 @@ def _to_face_distance(ctx: Context, feature: Feature) -> float:
     file does not give; anything short of the above is refused rather than approximated.
     """
     ex = feature.extrude
+    if ex.to_face_plane is not None:
+        along = _plane_along(ctx, feature, ex.to_face_plane)
+        if along <= TO_FACE_DUST:
+            raise Unsupported(
+                f"extrude termination to_face: the face it stops at is {along:.4g} mm along the "
+                "direction, which is not the side the file extrudes toward"
+            )
+        return along
     points = ex.to_face_points
     if len(points) < 3:
         raise Unsupported("extrude termination to_face: the file gives no geometry for the face it stops at")
@@ -90,6 +107,29 @@ def _to_face_distance(ctx: Context, feature: Feature) -> float:
     return abs(distance)
 
 
+def _plane_along(ctx: Context, feature: Feature, plane) -> float:
+    """Where a plane parallel to the sketch lies along the extrude's direction, signed, in mm.
+
+    The plane is anywhere along its normal, so its place is its point's along the sketch normal,
+    turned round for a reversed extrude. A plane at an angle would need a point on the face the file
+    does not give: refused.
+    """
+    ex = feature.extrude
+    frame = ctx.design.sketches[ex.sketch].frame if ex.sketch in ctx.design.sketches else None
+    if frame is not None:
+        start, out = frame.origin, frame.normal
+    elif ex.face_points:
+        # A profile that is a face of a body: its plane, out of the body, stands for the sketch's.
+        start, out = ex.face_points[0], ex.face_normals[0]
+    else:
+        raise Unsupported("extrude termination to_face: the file resolves no plane for its sketch")
+    normal, face_normal = (tuple(c / math.hypot(*v) for c in v) for v in (out, plane[1]))
+    if abs(abs(sum(a * b for a, b in zip(normal, face_normal))) - 1.0) > TO_FACE_DUST:
+        raise Unsupported("extrude termination to_face: the face it stops at is not parallel to its sketch")
+    along = sum((plane[0][i] - start[i]) * normal[i] for i in range(3))
+    return -along if ex.reversed else along
+
+
 def _t(a, b, p) -> float:
     """Where `p` projects on the line from `a` to `b`, as a fraction of it."""
     ab = [b[i] - a[i] for i in range(3)]
@@ -118,6 +158,16 @@ MAX_REGIONS = 29
 # circle drawn with 48 segments is 0.29 % under the circle itself; a fragment of a profile is out
 # by far more than that.
 PROFILE_TOLERANCE = 0.01
+
+# How far, as a share of the side of a square of its area, a region's centre may sit from the one
+# the file's boundary has and still be taken for it. Two regions with the same curves sit apart by
+# about their size; the polygon a boundary is drawn as moves its centre by well under 1 %.
+CENTRE_TOLERANCE = 0.05
+# How near a ring's polygon a point of a curve counts as on it, in mm.
+RING_ON = 1e-6
+# How far from a line or a circle another may run and be drawn right over it, in mm: a point snapped
+# to a curve sits on it to about 1e-8.
+TRACED_ON = 1e-6
 
 # What a trial reports: (original not covered, material the original lacks), or None when that
 # candidate could not be read at all — the engine would not build it, or nobody could measure it.
@@ -167,21 +217,277 @@ class _Scope:
         return self.name
 
 
-def _distance(ctx: Context, feature: Feature) -> tuple[str, list[str]]:
-    """The extrude distance expression, plus a warning when it cannot follow its parameter."""
-    ex = feature.extrude
-    name = ex.distance_param
+def _distance(ctx: Context, length_mm: float | None, name: str | None) -> tuple[str, list[str]]:
+    """An extrude distance expression, plus a warning when it cannot follow its parameter."""
     param = next((p for p in ctx.design.parameters if p.name == name), None) if name else None
     if name and (param is None or name not in ctx.param_names):
-        return f"{ex.length_mm} mm", [f"extrude distance is not parametric: {name} missing"]
+        return f"{length_mm} mm", [f"extrude distance is not parametric: {name} missing"]
     if param is None:
-        return f"{ex.length_mm} mm", []
+        return f"{length_mm} mm", []
     sc = ctx.param_names[name]
     # Fusion stores a reversed extrude as a negative distance; direction carries the sign here.
     return (negated(sc) if (param.value_mm or 0.0) < 0 else sc), []
 
 
+def _two_sides(ex) -> None:
+    """Refuse a two-sided extent this mapper cannot state: each side a length or through all."""
+    sides = (ex.termination, ex.second_termination)
+    if any(s not in ("blind", "through_all", "to_face") for s in sides):
+        raise Unsupported(f"two-sided extrude terminations {sides[0]} and {sides[1]}")
+    if (ex.termination == "blind" and ex.length_mm is None) or (
+        ex.second_termination == "blind" and ex.second_length_mm is None
+    ):
+        raise Unsupported("the file gives a side of this two-sided extrude no length to build it to")
+    if "through_all" in sides and (any(ex.backward_sides) or "to_face" in sides):
+        raise Unsupported(
+            "a side of this two-sided extrude runs through everything and the other backward or to a face"
+        )
+
+
 def _extent(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
+    """Where `solid.extrude` is told to start and how far to go: a distance, or through everything."""
+    extent, warnings = _reach(ctx, feature)
+    if feature.extrude.origin_kind == "offset":
+        extent["start_offset"], more = _start_offset(ctx, feature.extrude)
+        warnings = warnings + more
+    return extent, warnings
+
+
+def _owned(ctx: Context, feature: Feature, role: str) -> str | None:
+    """The engine's name for the one parameter of this feature that fills a role, or None."""
+    owned = [p.name for p in ctx.design.parameters if p.name in feature.parameters and p.role == role]
+    return ctx.param_names.get(owned[0]) if len(owned) == 1 else None
+
+
+def _followed(ctx: Context, feature: Feature, extent: dict) -> list[dict]:
+    """The same extent written to follow what Fusion's does, most first, and as it stands last.
+
+    An extrude up to a face stops at the face itself, not at the distance it lies at today; its taper
+    and its offset past the face are the parameters Fusion keeps for them, which are there at zero too.
+    The engine may take one and not the other, so each is offered with and without the tapers.
+    """
+    swapped = "distance" in extent and "distance2" in extent and _swapped(ctx, feature)
+    slopes = (_owned(ctx, feature, "TaperAngle"), _owned(ctx, feature, "Side2TaperAngle"))
+    if _farther(ctx, feature, extent) is not None:
+        # Fusion slopes each side from the sketch, and what is built here starts at the nearer limit.
+        slopes = (None, None)
+    tapers = dict(zip(("taper", "taper2"), slopes[::-1] if swapped else slopes))
+    tapers = {k: v for k, v in tapers.items() if v is not None and (k == "taper" or "distance2" in extent)}
+    ways = []
+    for stated in (True, False):
+        reached = _reaching(ctx, feature, extent, swapped, stated)
+        if reached != extent:
+            ways += [{**reached, **tapers}, reached]
+    ways += [{**extent, **tapers}, extent]
+    return [w for i, w in enumerate(ways) if w not in ways[:i]]
+
+
+def _farther(ctx: Context, feature: Feature, extent: dict) -> int | None:
+    """Which side is built, 0 or 1, where both limits lie ahead of the sketch, or None (`_between`).
+
+    It runs from the nearer limit to the farther one, which is the side whose face it follows.
+    """
+    ex = feature.extrude
+    if "start_offset" not in extent or ex.extent_kind != "two_sided" or ex.origin_kind == "offset":
+        return None
+    limits = [_limit_along(ctx, feature, second=s)[0] for s in (False, True)]
+    return limits.index(max(limits)) if min(limits) >= 0.0 else None
+
+
+def _swapped(ctx: Context, feature: Feature) -> bool:
+    """Whether the first side's limit is the lower one along the direction (`_between`)."""
+    ex = feature.extrude
+    if "through_all" in (ex.termination, ex.second_termination):
+        return False
+    first, second = (_limit_along(ctx, feature, second=s)[0] for s in (False, True))
+    return first < second
+
+
+def _reaching(ctx: Context, feature: Feature, extent: dict, swapped: bool, stated: bool) -> dict:
+    """The extent with each side that stops at a flat face or a vertex told to stop there.
+
+    Fusion counts the offset out of the face's body, so a positive one runs on past a face that looks
+    the way the side runs and stops short of one that looks back at it; from a vertex it counts along
+    the sketch's normal (`Stop.outward`).
+    """
+    ex = feature.extrude
+    reached = dict(extent)
+    sides = (
+        (ex.termination, ex.to_face_plane, ex.stops[0], "Side1Offset"),
+        (ex.second_termination, ex.second_to_face_plane, ex.stops[1], "Side2Offset"),
+    )
+    if "start_offset" in extent:
+        farther = _farther(ctx, feature, extent)
+        if farther is None:
+            return reached
+        sides = (sides[farther],)
+    names = (("distance", "to", "to_offset"), ("distance2", "to2", "to_offset2"))
+    for (distance, to, offset), side in zip(names, sides[::-1] if swapped else sides):
+        termination, plane, stop, role = side
+        past = _owned(ctx, feature, role)
+        if to in reached:  # a curved face, already told
+            if past is not None:
+                reached[offset] = past
+            continue
+        if termination != "to_face" or plane is None or distance not in reached:
+            continue
+        runs = _plane_along(ctx, feature, plane) * (-1.0 if ex.reversed else 1.0)
+        if stated:
+            point = _in_place(ctx, ex.sketch, stop.point) if stop is not None else None
+            outward = stop.outward if stop is not None else None
+        else:
+            point, outward = _face_on(ctx, plane, ex.sketch)
+        if point is None:
+            continue
+        del reached[distance]
+        reached |= {to: point, **({"extend_to_face": True} if to == "to" else {})}
+        if past is not None and outward is not None:
+            reached[offset] = past if outward * runs > 0 else negated(past)
+    return reached
+
+
+def _in_place(ctx: Context, sketch: str | None, point) -> list[float]:
+    """A point given in the coordinates of the component a sketch is in, in the world's."""
+    from f3d2solidcraft.mappers.components import holder_of, world_transform
+
+    return _moved(world_transform(ctx, holder_of(ctx, sketch) or ""), point)
+
+
+def _face_on(ctx: Context, plane, sketch: str | None) -> tuple[list[float] | None, int | None]:
+    """A point of the largest face the one rebuilt body has in a plane, and the way it looks.
+
+    No point where no body has one or several do, and no way (along the sketch's normal, 1 or -1) where
+    the body has faces there that look both ways.
+    """
+    from f3d2solidcraft.mappers.components import holder_of, placed_frame, world_transform
+    from f3d2solidcraft.mappers.faces import _same_surface
+
+    wanted = {"kind": "plane", "origin": plane[0], "normal": plane[1]}
+    live = set(ctx.engine.body_names())
+    found = []
+    for body, name in {n: (b, n) for b, n in ctx.body_names.items() if n in live}.values():
+        placement = world_transform(ctx, holder_of(ctx, body) or "")
+        faces = ctx.engine.query("model.faces", {"body": name}).get("faces") or []
+        there = [f for f in faces if _same_surface(wanted, f, placement)]
+        if there:
+            found.append(there)
+    if len(found) != 1:
+        return None, None
+    point = list(max(found[0], key=lambda f: float(f.get("area") or 0.0))["point"])
+    drawn = ctx.design.sketches.get(sketch)
+    if drawn is None or drawn.frame is None:
+        return point, None
+    normal = placed_frame(ctx, holder_of(ctx, sketch) or "", drawn.frame).normal
+    looks = {
+        1 if sum(a * b for a, b in zip(f["plane_normal"], normal)) > 0 else -1
+        for f in found[0]
+        if f.get("plane_normal")
+    }
+    return point, looks.pop() if len(looks) == 1 else None
+
+
+def _run(ctx: Context, feature: Feature, params: dict, extent: dict) -> dict:
+    """The extrude, by the first way of writing its extent the engine takes (`_followed`)."""
+    rest = {k: v for k, v in params.items() if k not in extent}
+    ways = _followed(ctx, feature, extent)
+    if len(ways) == 1:
+        return ctx.engine.execute("solid.extrude", {**rest, **extent})
+    depth, timeline = ctx.engine.undo_depth(), ctx.engine.timeline_ids()
+    for way in ways[:-1]:
+        try:
+            return ctx.engine.execute("solid.extrude", {**rest, **way})
+        except CommandRefused:
+            roll_back(ctx.engine, depth, timeline)
+    return ctx.engine.execute("solid.extrude", {**rest, **ways[-1]})
+
+
+def _start_offset(ctx: Context, ex) -> tuple[str, list[str]]:
+    """The offset the extrude starts at, as SolidCraft measures it: along the sketch normal.
+
+    Fusion runs it the way the extrude does, so a reversed extrude starts on the other side of its
+    plane. Read on a public design: an offset of 4.6 mm on a reversed extrude 5 mm deep puts its new
+    points at -4.6 and -9.6 mm along the normal. SolidCraft 0.75.0 runs `start_offset` along the
+    normal whatever `direction` says: a 10x10 square at `start_offset: 2 mm, distance: 5 mm` spans
+    z 2..7, and with `direction: negative` -3..2.
+    """
+    name, warnings = ex.start_offset_param, []
+    if name and name in ctx.param_names:
+        expression = ctx.param_names[name]
+        if ex.start_offset_negated:
+            expression = negated(expression)
+    else:
+        expression = f"{ex.start_offset_mm} mm"
+        if name:
+            warnings.append(f"extrude start offset is not parametric: {name} missing")
+    return (negated(expression) if ex.reversed else expression), warnings
+
+
+def touching_for(feature: Feature) -> str:
+    """What a new body's pieces that touch only at an edge or a point become.
+
+    One body (`JOIN_TOUCHING`, measured to be what Fusion does), except where the file says Fusion
+    made several bodies of this one extrude: measured on a private design, four triangles touching
+    at their corners are four output bodies in Fusion, and one body here took only the first name.
+    """
+    several = feature.extrude is not None and feature.extrude.op == "new_body" and len(feature.outputs) > 1
+    return "separate" if several else JOIN_TOUCHING
+
+
+def _limit_along(ctx: Context, feature: Feature, second: bool) -> tuple[float, str, list[str]]:
+    """Where one side's limit lies along the direction (signed mm), and the expression of its size.
+
+    CADIR 11's `end` runs along the direction and its `start` against it, each by its amount; a
+    negative amount turns its side round (`backward_sides`). A face is where its plane is.
+    """
+    ex = feature.extrude
+    if (ex.second_termination if second else ex.termination) == "to_face":
+        plane = ex.second_to_face_plane if second else ex.to_face_plane
+        if plane is None:
+            raise Unsupported(
+                "extrude termination to_face: the file gives no geometry for the face it stops at"
+            )
+        along = _plane_along(ctx, feature, plane)
+        said = (
+            f"a side's to_face read as the plane of the face it stops at, {along:.6g} mm along the direction"
+        )
+        return along, f"{abs(along):.10g} mm", [said]
+    length = ex.second_length_mm if second else ex.length_mm
+    name = ex.second_distance_param if second else ex.distance_param
+    size, warnings = _distance(ctx, length, name)
+    if ex.whole_length and name in ctx.param_names:
+        size = f"{embedded(size)} / 2"
+    sign = (-1.0 if second else 1.0) * (-1.0 if ex.backward_sides[1 if second else 0] else 1.0)
+    return sign * length, size, warnings
+
+
+def _between(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
+    """A two-sided extent as the stretch between its two limits along the direction.
+
+    Limits on either side of the sketch plane are the two sides `solid.extrude` takes. Both on one
+    side, Fusion builds between them, not from the plane: measured on two private designs, the state
+    after each such extrude has faces at both limits (at 4 and 7.5 mm, and at 2 and 6 mm) and none
+    at the plane. So it starts at the nearer limit and runs to the farther one.
+    """
+    ex = feature.extrude
+    end, end_size, warnings = _limit_along(ctx, feature, second=False)
+    start, start_size, more = _limit_along(ctx, feature, second=True)
+    warnings += more
+    (lo, lo_size), (hi, hi_size) = sorted([(end, end_size), (start, start_size)], key=lambda x: x[0])
+    if hi - lo <= TO_FACE_DUST:
+        raise Unsupported("the two limits of this two-sided extrude coincide")
+    if lo < 0.0 < hi:
+        return {"distance": hi_size, "distance2": lo_size}, warnings
+    # Both limits on one side: start at the lower one along the direction, run to the other.
+    toward_normal = -1.0 if ex.reversed else 1.0
+    offset = lo_size if lo * toward_normal >= 0.0 else negated(lo_size)
+    length = f"({hi_size}) - ({lo_size})" if lo >= 0.0 else f"({lo_size}) - ({hi_size})"
+    warnings.append(
+        f"both limits lie on one side of the sketch plane: built between them, {lo:.6g} to {hi:.6g} mm"
+    )
+    return {"distance": length, "start_offset": offset}, warnings
+
+
+def _reach(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     """How far `solid.extrude` is told to go: a distance, or through everything.
 
     Both come out as the extent half of the command's parameters, so the real extrude and the
@@ -190,15 +496,41 @@ def _extent(ctx: Context, feature: Feature) -> tuple[dict, list[str]]:
     `through_all` upwards takes 785.27 mm³, which is the half above it (pi*25*10 = 785.40) and not
     the 1570.8 of both halves, so a reversed extrude still cuts only its own way (section 104).
     """
-    if feature.extrude.termination == "through_all":
+    if feature.extrude.termination == "through_all" and feature.extrude.extent_kind == "one_sided":
         return {"through_all": True}, []
-    if feature.extrude.termination == "to_face":
-        distance = _to_face_distance(ctx, feature)
-        return {"distance": f"{distance:.10g} mm"}, [
-            f"to_face read as the plane its bounding edges share, {distance:.6g} mm along the sketch normal"
+    ex = feature.extrude
+    if ex.extent_kind == "two_sided" and "through_all" not in (ex.termination, ex.second_termination):
+        return _between(ctx, feature)
+    if ex.termination == "to_face" and ex.extent_kind == "one_sided" and ex.to_face_surface is not None:
+        # A curved face: `solid.extrude`'s `to` takes a point on it and stops each part of the
+        # profile where it meets that face (read on the engine: a disc of r 0.5 run up to a round of
+        # r 3 holds 16.0364 mm3, the round's own height over the disc).
+        _body, (point,), _count = found_faces(
+            ctx, (ex.to_face_surface,), (ex.to_face_body or "",), "extrude stops at", "solid.extrude"
+        )
+        said = f"to_face read as the {ex.to_face_surface.get('kind')} face it stops at, picked at {point}"
+        return {"to": point, **({"extend_to_face": True} if ex.to_face_extended else {})}, [said]
+    if ex.termination == "to_face":
+        reach = _to_face_distance(ctx, feature)
+        distance = f"{reach:.10g} mm"
+        warnings = [
+            f"to_face read as the plane of the face it stops at, {reach:.6g} mm along the sketch normal"
         ]
-    distance, warnings = _distance(ctx, feature)
-    return {"distance": distance}, warnings
+    else:
+        distance, warnings = _distance(ctx, ex.length_mm, ex.distance_param)
+    extent = {"distance": distance}
+    if ex.extent_kind == "two_sided":
+        # `distance` is the side along `direction` and `distance2` the other one, measured on
+        # SolidCraft 0.75.0: a 10x10 square at `distance: 5 mm, distance2: 3 mm` spans z -3..5, and
+        # with `direction: negative` -5..3. CADIR 11's `end` is the first side, `start` the second.
+        if ex.termination == "through_all":
+            extent = {"through_all": True}
+        if ex.second_termination == "through_all":
+            extent["through_all2"] = True
+        else:
+            extent["distance2"], more = _distance(ctx, ex.second_length_mm, ex.second_distance_param)
+            warnings += more
+    return extent, warnings
 
 
 def _picks_for(loops: list, targets) -> list[dict] | None:
@@ -230,6 +562,7 @@ def _trial(
     targets: list[str],
     scope: _Scope,
     then: Callable[[], None] | None = None,
+    command: str = "solid.extrude",
 ) -> tuple[float, float] | None:
     """Run the feature with this candidate, measure the body it affected, and undo it.
 
@@ -250,7 +583,7 @@ def _trial(
     try:
         with rolled_back(ctx.engine, depth):
             try:
-                out = ctx.engine.execute("solid.extrude", {**params, "name": "f3d2solidcraft trial"})
+                out = ctx.engine.execute(command, {**params, "name": "f3d2solidcraft trial"})
                 if then is not None:
                     # What a later feature does to the result before it is measured (the later cuts
                     # of `_added_inside_past_cuts`). Inside the same rollback, so it is undone with
@@ -300,7 +633,16 @@ def _trial(
             ctx.oracle.charge()
 
 
-def _engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
+def picking(profiles) -> dict:
+    """How a command is told the regions it takes: these, each exactly as it is.
+
+    Left to itself, the engine takes a drawn profile whole where a curve linked to another sketch or a
+    body cuts it in regions: read on a private design, 4 regions named were 6 taken.
+    """
+    return {"profiles": profiles, **({"exact_regions": True} if isinstance(profiles, list) else {})}
+
+
+def engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
     """Every region SolidCraft finds in this sketch, in its own order, as the engine reports them.
 
     Each one carries its area, the curve ids of its outer boundary and one curve-id list per hole,
@@ -315,17 +657,21 @@ def _engine_profiles(ctx: Context, sketch_name: str) -> list[dict]:
 
 def _engine_regions(ctx: Context, sketch_name: str) -> list[float]:
     """The area of every region SolidCraft finds in this sketch, in its own order."""
-    return [float(p.get("area_mm2") or 0.0) for p in _engine_profiles(ctx, sketch_name)]
+    return [float(p.get("area_mm2") or 0.0) for p in engine_profiles(ctx, sketch_name)]
 
 
-def _loop_curves(ctx: Context, sketch, index: int) -> frozenset[str]:
+def _loop_curves(ctx: Context, sketch, index: int, first: dict[str, str]) -> frozenset[str]:
     """The SolidCraft curve ids of one cadmpeg loop, as a set.
 
     Every curve of every edge, because an entity is not always one curve: a spline drawn as a chain
     of Bézier segments contributes all of them, which is what the engine's own region boundary
     lists. Taking one of them would make the loop match no region at all.
     """
-    return frozenset(curve for edge in sketch.profiles[index] for curve in ctx.curve_ids.get(edge.entity, ()))
+    return frozenset(
+        first.get(curve, curve)
+        for edge in sketch.profiles[index]
+        for curve in ctx.curve_ids.get(edge.entity, ())
+    )
 
 
 def _declared_region(
@@ -347,8 +693,10 @@ def _declared_region(
     trust: filling the holes is a decision the file does not make, and its only check — the area —
     cannot see it. Spec section 121 has the measurement on `corpus-01`'s ordinal 10.
     """
-    wanted_outer = _loop_curves(ctx, sketch, outer)
-    declared_holes = {_loop_curves(ctx, sketch, h) for h in holes}
+    first = _coincident(ctx, sketch)
+    profiles = _under_one_name(profiles, first)
+    wanted_outer = _loop_curves(ctx, sketch, outer, first)
+    declared_holes = {_loop_curves(ctx, sketch, h, first) for h in holes}
     if not wanted_outer:
         return None
     by_boundary: dict[frozenset[str], int] = {}
@@ -369,6 +717,26 @@ def _declared_region(
     return keep, sum(float(profiles[i].get("area_mm2") or 0.0) for i in keep)
 
 
+def unplaced_neighbours(ctx: Context) -> set[str]:
+    """The bodies of other components, while components still sit where they were modelled.
+
+    Until the timeline's first assembly feature moves them (`apply_placements`), two components
+    modelled in the same place overlap there, as Fusion's did: measured on a public design, a lid
+    modelled on its case overlapped it by 70942 mm³ before it was turned. That is no sign of a wrong
+    profile index, so the overlap trigger leaves them out.
+    """
+    from f3d2solidcraft.mappers.components import holder_of
+
+    if not ctx.pending_placements:
+        return set()
+    return {
+        name
+        for body, name in ctx.body_names.items()
+        if (holder := holder_of(ctx, body)) is not None
+        and ctx.component_ids.get(holder) != ctx.active_component
+    }
+
+
 def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float] | None:
     """The body `body` shares most material with and how much, or None when nothing was measured.
 
@@ -386,7 +754,7 @@ def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float
         return None
     asked = [body, *rest]
     try:
-        out = ctx.engine.call("execute", {"command": "inspect.interference", "params": {"bodies": asked}})
+        out = ctx.engine.query("inspect.interference", {"bodies": asked})
     except CommandRefused:
         return None
     if not isinstance(out, dict) or interference_incomplete(out, len(set(asked)), about=body):
@@ -403,8 +771,29 @@ def _shared_with(ctx: Context, body: str, others: list[str]) -> tuple[str, float
     return worst
 
 
+def _centre(sketch, boundary, rings) -> tuple[float, float] | None:
+    """The centre of area of a trimmed region less its holes, or None when it cannot be drawn."""
+    try:
+        outer = boundary_polygon(sketch, boundary)
+        pieces = [(polygon_area(outer), polygon_centroid(outer))]
+        pieces += [
+            (-polygon_area(p), polygon_centroid(p)) for p in (boundary_polygon(sketch, r) for r in rings)
+        ]
+    except UnsupportedGeometry:
+        return None
+    total = sum(a for a, _ in pieces)
+    if total <= 0.0:
+        return None
+    return (sum(a * c[0] for a, c in pieces) / total, sum(a * c[1] for a, c in pieces) / total)
+
+
 def _trimmed_picks(
-    ctx: Context, sketch, boundaries: tuple, profiles: list[dict], warnings: list[str]
+    ctx: Context,
+    sketch,
+    boundaries: tuple,
+    profiles: list[dict],
+    warnings: list[str],
+    holes: tuple = (),
 ) -> tuple[list[int], list[str]]:
     """Region indexes for the regions the file describes as a trimmed boundary.
 
@@ -422,6 +811,10 @@ def _trimmed_picks(
     Raises `Unsupported` when the entities match no region or more than one, when the boundary
     cannot be turned into a polygon, or when the region found does not cover the area the boundary
     describes. The caller takes that to the measured path, which is where this feature was before.
+
+    `holes` gives, per boundary, the boundaries of the holes the file picks the region with (CADIR
+    11). The region must have exactly those holes, by curve id as well, and the area it covers is
+    the outer boundary's less theirs: a square with a disc picked out is not the square.
     """
     if not boundaries:
         # Unreachable through `map_extrude` as it stands — a `sketch_regions` extrude with no loop
@@ -429,23 +822,66 @@ def _trimmed_picks(
         # because the alternative is not a wrong message, it is an extrude built from no profile at
         # all, reported `exact`.
         raise Unsupported("this extrude names no loop of the sketch and no trimmed boundary either")
+    first = _coincident(ctx, sketch)
+    profiles = _under_one_name(profiles, first)
+
+    def named(ring) -> frozenset[str]:
+        return frozenset(first.get(c, c) for s in ring for c in ctx.curve_ids.get(s.entity, ()))
+
     picks: list[int] = []
-    for boundary in boundaries:
+    for number, boundary in enumerate(boundaries):
+        rings = holes[number] if number < len(holes) else ()
         if not boundary:
             raise Unsupported(
                 "the file describes a region as a trimmed boundary and this reader could not read "
                 "its segments"
             )
-        wanted = frozenset(curve for s in boundary for curve in ctx.curve_ids.get(s.entity, ()))
+        wanted = named(boundary)
         if not wanted:
             raise Unsupported(
                 f"the trimmed boundary's {len(boundary)} segment(s) name no curve this converter drew"
             )
+        wanted_holes = {named(ring) for ring in rings}
         try:
-            described = polygon_area(boundary_polygon(sketch, boundary))
+            outer = boundary_polygon(sketch, boundary)
+            hole_polygons = [boundary_polygon(sketch, ring) for ring in rings]
         except UnsupportedGeometry as exc:
             raise Unsupported(str(exc)) from None
-        matches = [i for i, p in enumerate(profiles) if frozenset(p.get("curves") or ()) == wanted]
+        described = polygon_area(outer) - sum(polygon_area(h) for h in hole_polygons)
+        matches = [
+            i
+            for i, p in enumerate(profiles)
+            if frozenset(p.get("curves") or ()) == wanted
+            and {frozenset(h) for h in p.get("holes") or ()} == wanted_holes
+        ]
+        if not matches:
+            matches = _traced_over(ctx, sketch, wanted, wanted_holes, profiles)
+        if len(matches) > 1:
+            # Whole curves can bound more than one region: a chord across a circle bounds both
+            # halves with the same two. The engine gives each region's centre, and the file's
+            # boundary has one, so the region is the one whose area and centre are the boundary's.
+            centre = _centre(sketch, boundary, rings)
+            reach = CENTRE_TOLERANCE * math.sqrt(max(described, 0.0))
+            matches = [
+                i
+                for i in matches
+                if math.isclose(
+                    described, float(profiles[i].get("area_mm2") or 0.0), rel_tol=PROFILE_TOLERANCE
+                )
+                and centre is not None
+                and isinstance(profiles[i].get("centroid_sketch"), list)
+                and math.dist(centre, profiles[i]["centroid_sketch"][:2]) <= reach
+            ] or matches
+        if not matches:
+            own = wanted.union(*wanted_holes)
+            split = _split_trimmed(ctx, sketch, outer, hole_polygons, own, wanted_holes, profiles, described)
+            if split is not None and not set(split) & set(picks):
+                warnings.append(
+                    f"a trimmed boundary of {len(boundary)} entity segments, which other curves of the "
+                    f"sketch split, translated to regions {split}, {described:.3f} mm2"
+                )
+                picks.extend(split)
+                continue
         if len(matches) != 1:
             raise Unsupported(
                 f"the trimmed boundary's {len(wanted)} curve(s) match {len(matches)} of "
@@ -454,17 +890,295 @@ def _trimmed_picks(
             )
         index = matches[0]
         area = float(profiles[index].get("area_mm2") or 0.0)
+        if frozenset(profiles[index].get("curves") or ()) != wanted:
+            warnings.append(f"region {index} is bounded by curves drawn over the ones the file names")
         if not math.isclose(described, area, rel_tol=PROFILE_TOLERANCE):
             raise Unsupported(
                 f"the trimmed boundary describes {described:.3f} mm2 and the region its curves "
                 f"match covers {area:.3f} mm2"
             )
+        with_holes = f" and {len(rings)} hole(s)" if rings else ""
         warnings.append(
-            f"a trimmed boundary of {len(boundary)} entity segments translated to region {index}, "
-            f"{area:.3f} mm2"
+            f"a trimmed boundary of {len(boundary)} entity segments{with_holes} translated to region "
+            f"{index}, {area:.3f} mm2"
         )
         picks.append(index)
     return picks, warnings
+
+
+def _same_carrier(a, b) -> bool:
+    """Whether two sketch entities run along one line or one circle, whatever part of it each covers."""
+    if a.kind == b.kind == "line":
+        (p, q), r = (
+            [(float(a.geometry[k]["u"]), float(a.geometry[k]["v"])) for k in ("start", "end")],
+            [(float(b.geometry[k]["u"]), float(b.geometry[k]["v"])) for k in ("start", "end")],
+        )
+        length = math.dist(p, q)
+        return length > RING_ON and all(
+            abs((q[0] - p[0]) * (s[1] - p[1]) - (q[1] - p[1]) * (s[0] - p[0])) / length <= TRACED_ON
+            for s in r
+        )
+    if {a.kind, b.kind} <= {"arc", "circle"}:
+        centres = [(float(e.geometry["center"]["u"]), float(e.geometry["center"]["v"])) for e in (a, b)]
+        apart = abs(float(a.geometry["radius"]) - float(b.geometry["radius"]))
+        return math.dist(*centres) <= TRACED_ON and apart <= TRACED_ON
+    return False
+
+
+def _coincident(ctx: Context, sketch) -> dict[str, str]:
+    """For each curve drawn right over another from end to end, the first of them drawn.
+
+    A circle projected onto one the sketch has already is two curves in one place. A region has one
+    boundary there, and the file and the engine each name it after either. Only curves that cover the
+    very same points are one: a line along part of another is `_traced_over`'s.
+    """
+    drawn = []
+    for order, entity in enumerate(sketch.entities):
+        curves = ctx.curve_ids.get(entity.id, ())
+        if len(curves) != 1:
+            continue
+        try:
+            points = entity_points(entity)
+        except UnsupportedGeometry:
+            continue
+        middle = [sum(p[k] for p in points) / len(points) for k in (0, 1)]
+        drawn.append((middle, order, entity, points, curves[0]))
+    drawn.sort(key=lambda d: (d[0][0], d[1]))
+
+    def same(a, b) -> bool:
+        if a[2].kind != b[2].kind or len(a[3]) != len(b[3]):
+            return False
+        return any(
+            all(math.dist(p, q) <= TRACED_ON for p, q in zip(a[3], points, strict=True))
+            for points in (b[3], b[3][::-1])
+        )
+
+    first: dict[str, str] = {}
+    for i, one in enumerate(drawn):
+        for other in drawn[i + 1 :]:
+            if other[0][0] - one[0][0] > TRACED_ON:
+                break
+            if same(one, other):
+                early, late = sorted((one, other), key=lambda d: d[1])
+                first[late[4]] = first.get(early[4], early[4])
+    return first
+
+
+def _under_one_name(profiles: list[dict], first: dict[str, str]) -> list[dict]:
+    """The engine's regions with every curve `_coincident` found named after the first of them."""
+    if not first:
+        return profiles
+    return [
+        {
+            **p,
+            "curves": [first.get(c, c) for c in p.get("curves") or ()],
+            "holes": [[first.get(c, c) for c in h] for h in p.get("holes") or ()],
+        }
+        for p in profiles
+    ]
+
+
+def _traced_over(
+    ctx: Context, sketch, wanted: frozenset[str], holes: set[frozenset[str]], profiles: list[dict]
+) -> list[int]:
+    """The regions bounded by the wanted curves or by others drawn right over them.
+
+    A designer traces a line over another, and each kernel names the region's edge after one of the
+    two. Read on a private design: a long line and two short ones laid along it bound the same region
+    under different names. The caller still checks the area, and the centre where several come out.
+    """
+    by_id = {e.id: e for e in sketch.entities}
+    entity = {c: by_id[e] for e, curves in ctx.curve_ids.items() if e in by_id for c in curves}
+
+    def stands_for(names: frozenset[str], found: frozenset[str]) -> bool:
+        return all(
+            any(c in entity and o in entity and _same_carrier(entity[c], entity[o]) for o in others)
+            for own, others in ((names - found, found), (found - names, names))
+            for c in own
+        )
+
+    return [
+        i
+        for i, p in enumerate(profiles)
+        if {frozenset(h) for h in p.get("holes") or ()} == holes
+        and stands_for(wanted, frozenset(p.get("curves") or ()))
+    ]
+
+
+def _by_entities(ctx: Context, ex, profiles: list[dict]) -> list[int] | None:
+    """The engine regions the file names by whole boundary entities, one for one, or None.
+
+    CADIR 11 lists, for each region an extrude picks, the entities of its outer ring and of its
+    holes. A region is the file's own when exactly one engine region has those curves and those
+    holes. When none has them, another curve of the sketch splits it, and the region is the engine
+    regions inside its ring and outside its holes, if their areas add up to the ring's. A fragment
+    of an entity names part of a curve, which a curve id cannot check: None.
+    """
+    rings = [ring for pick in ex.region_picks for ring in (pick.outer, *pick.holes)]
+    if not ex.region_picks or any(use.fragment_index is not None for ring in rings for use in ring):
+        return None
+
+    sketch = ctx.design.sketches.get(ex.sketch)
+    first = _coincident(ctx, sketch) if sketch is not None else {}
+    profiles = _under_one_name(profiles, first)
+
+    def curves(ring) -> frozenset[str] | None:
+        ids = [ctx.curve_ids.get(use.entity) for use in ring]
+        return frozenset(first.get(c, c) for found in ids for c in found) if all(ids) else None
+
+    built = [
+        (frozenset(p.get("curves") or ()), frozenset(frozenset(h) for h in p.get("holes") or ()))
+        for p in profiles
+    ]
+    picks = []
+    for pick in ex.region_picks:
+        outer, holes = curves(pick.outer), [curves(h) for h in pick.holes]
+        if outer is None or None in holes:
+            return None
+        matches = [i for i, region in enumerate(built) if region == (outer, frozenset(holes))]
+        if not matches:
+            matches = _split_by_others(ctx, ex, pick, profiles) or []
+        elif len(matches) > 1:
+            return None
+        if not matches or set(matches) & set(picks):
+            return None
+        picks.extend(matches)
+    return picks
+
+
+def _ring(sketch, ring) -> list[tuple[float, float]]:
+    """A ring of whole entities as one closed polygon, each entity turned to start where the last
+    one ended, whatever order or sense the file lists them in."""
+    by_id = {e.id: e for e in sketch.entities}
+    pieces = [entity_points(by_id[use.entity]) for use in ring]
+    polygon = list(pieces[0])
+    rest = pieces[1:]
+    while rest:
+        end = polygon[-1]
+        nearest = min(rest, key=lambda q: min(math.dist(end, q[0]), math.dist(end, q[-1])))
+        rest.remove(nearest)
+        polygon += nearest if math.dist(end, nearest[0]) <= math.dist(end, nearest[-1]) else nearest[::-1]
+    return polygon
+
+
+def _drawn_curves(ctx: Context, sketch) -> dict[str, list[tuple[float, float]]]:
+    """Points along every curve drawn for this sketch, by SolidCraft curve id (an entity drawn as
+    several curves gives each the whole entity's points)."""
+    by_id = {e.id: e for e in sketch.entities}
+    return {
+        curve: entity_points(by_id[entity])
+        for entity, curves in ctx.curve_ids.items()
+        if entity in by_id
+        for curve in curves
+    }
+
+
+def _split_trimmed(
+    ctx: Context,
+    sketch,
+    outer: list,
+    holes: list[list],
+    own: frozenset[str],
+    hole_curves: set[frozenset[str]],
+    profiles: list[dict],
+    described: float,
+) -> list[int] | None:
+    """The engine regions that make up a trimmed region other curves of the sketch split, or None.
+
+    A curve that lies wholly inside the file's region (inside its outer boundary, outside its
+    holes, touching either at most) splits it in the engine and not in the file's description. The
+    region is then the engine regions bounded only by its own curves and such inside curves, each
+    touching one inside curve at least (a piece bounded by the region's own curves alone lies
+    outside it: a corner a circle cuts off), taken only when their areas add up to the region's
+    and each hole of the file's region (`hole_curves`, by curve id) is a hole of one of them.
+    Read on a private design: a circle drawn between a rounded corner and the hole in it splits
+    the 5.435 mm2 the file names into 1.958 and 3.477.
+    """
+    drawn = _drawn_curves(ctx, sketch)
+
+    def within(point) -> bool:
+        if distance_to_ring(point, outer) > RING_ON and not point_in_polygon(point, outer):
+            return False
+        return not any(point_in_polygon(point, h) and distance_to_ring(point, h) > RING_ON for h in holes)
+
+    inside = {curve for curve, points in drawn.items() if curve not in own and all(within(q) for q in points)}
+    if not inside:
+        return None
+    allowed = own | inside
+    found = []
+    for i, p in enumerate(profiles):
+        curves = set(p.get("curves") or ()) | {c for h in p.get("holes") or () for c in h}
+        if curves and curves <= allowed and curves & inside:
+            found.append(i)
+    area = sum(float(profiles[i].get("area_mm2") or 0.0) for i in found)
+    kept = {frozenset(h) for i in found for h in profiles[i].get("holes") or ()}
+    if not found or not hole_curves <= kept:
+        return None
+    return found if math.isclose(area, described, rel_tol=PROFILE_TOLERANCE) else None
+
+
+def _split_by_others(ctx: Context, ex, pick, profiles: list[dict]) -> list[int] | None:
+    """The engine regions that make up a picked ring another curve of the sketch splits, or None.
+
+    Read on a private design: a rectangle drawn across a pocket's rounded square splits it in two,
+    the file names the square, and Fusion's state after the cut has the whole pocket. The regions
+    are those whose centre lies inside the ring and outside its holes and every curve of which
+    reaches inside the ring or onto it (a band around the ring has its centre inside it too), taken
+    only when their areas add up to the ring's less its holes.
+    """
+    sketch = ctx.design.sketches.get(ex.sketch)
+    if sketch is None or any(use.entity not in {e.id for e in sketch.entities} for use in pick.outer):
+        return None
+    try:
+        outer = _ring(sketch, pick.outer)
+        holes = [_ring(sketch, hole) for hole in pick.holes]
+    except UnsupportedGeometry:
+        return None
+    described = polygon_area(outer) - sum(polygon_area(h) for h in holes)
+    drawn = _drawn_curves(ctx, sketch)
+
+    def reaches(curve: str) -> bool:
+        points = drawn.get(curve)
+        return points is not None and any(
+            point_in_polygon(q, outer) or distance_to_ring(q, outer) <= RING_ON for q in points
+        )
+
+    inside = [
+        i
+        for i, p in enumerate(profiles)
+        if isinstance(p.get("centroid_sketch"), list)
+        and point_in_polygon(tuple(p["centroid_sketch"][:2]), outer)
+        and not any(point_in_polygon(tuple(p["centroid_sketch"][:2]), h) for h in holes)
+        and all(reaches(c) for c in p.get("curves") or ())
+    ]
+    area = sum(float(profiles[i].get("area_mm2") or 0.0) for i in inside)
+    return inside if inside and math.isclose(area, described, rel_tol=PROFILE_TOLERANCE) else None
+
+
+def declared_regions(
+    ctx: Context, feature_kind: str, held, sketch, profiles: list[dict], warnings: list[str]
+) -> tuple[list[int], list[str]]:
+    """Engine region indexes for the regions a `sketch_regions` profile declares, by curve id.
+
+    `held` is the feature record (an `Extrude` or a `Revolve`) carrying the regions as loops or as
+    trimmed boundaries with their holes. Raises `Unsupported` when they cannot be translated.
+    """
+    try:
+        loops = [profile_polygon(sketch, i) for i in range(len(sketch.profiles))]
+    except UnsupportedGeometry as exc:
+        raise Unsupported(str(exc)) from None
+    targets = held.regions
+    if any(outer >= len(loops) or any(h >= len(loops) for h in holes) for outer, holes in targets):
+        raise Unsupported("the chosen profiles are not in the sketch")
+    if targets:
+        return _declared_picks(ctx, sketch, loops, targets, profiles, warnings)
+    if held.trimmed_regions != held.region_count:
+        raise Unsupported(
+            f"the file declares {held.region_count} region(s) for this {feature_kind} and "
+            f"only {held.trimmed_regions} of them as a trimmed boundary, so "
+            "translating the boundaries would build part of the profile"
+        )
+    return _trimmed_picks(ctx, sketch, held.trimmed_boundaries, profiles, warnings, held.trimmed_holes)
 
 
 def _declared_picks(
@@ -570,8 +1284,12 @@ def _infer_regions(
     extent: dict,
     operation: str,
     targets: list[str],
+    command: str = "solid.extrude",
 ) -> tuple[list[int], int, list[str]]:
     """The regions Fusion's opaque selection must have held, how many the sketch has, and warnings.
+
+    `command` is the feature's own (`solid.extrude`, or `solid.revolve` with its axis and angle in
+    `extent`), so each trial builds what the feature would.
 
     Each operation stands in a different relation to the original, so each gets its own criterion:
 
@@ -586,15 +1304,21 @@ def _infer_regions(
     Every candidate is run as the feature itself, with its own operation and targets. Each criterion
     also returns the warnings that say how far its answer is from a measurement that chose.
     """
-    reversed_ = feature.extrude.reversed
+    # An extrude runs one way along its normal; a revolve's turn is in `extent` (axis and angle).
+    direction = (
+        {"direction": "negative" if feature.extrude.reversed else "positive"}
+        if feature.extrude is not None
+        else {}
+    )
     # Which reference body the file says this feature's output becomes: a proposal for the pairing
     # to confirm by measuring, never an answer on its own.
     declared = declared_reference(ctx.design, feature, ctx.oracle.bodies)
     total = len(_engine_regions(ctx, sketch_name))
     if total <= 0:
         raise Unsupported("the sketch has no region to extrude")
-    if total > MAX_REGIONS:
-        raise Unsupported(f"{total} regions in one sketch (limit {MAX_REGIONS})")
+    cap = MAX_REGIONS if ctx.max_regions is None else ctx.max_regions
+    if total > cap:
+        raise Unsupported(f"{total} regions in one sketch (limit {cap}, `--max-regions`)")
     # Every criterion here measures the whole set once and then each region in turn, so the search
     # is `total + 1` questions and the loop below will not start one it cannot pay for. A search
     # that cannot reach its last question cannot answer, and running it anyway spends the budget for
@@ -637,17 +1361,17 @@ def _infer_regions(
             raise Unsupported(out_of_budget(ctx.oracle))
         params = {
             "sketch": sketch_name,
-            "profiles": indexes,
+            **picking(indexes),
             **extent,
-            "direction": "negative" if reversed_ else "positive",
+            **direction,
             "operation": operation,
             # The same as the apply below, so what a trial measures is the body the feature would
             # leave: a trial that splits where the apply fuses measures a different solid.
-            "touching": JOIN_TOUCHING,
+            "touching": touching_for(feature),
         }
         if operation != "new":
             params["targets"] = targets
-        return _trial(ctx, params, targets if operation != "new" else [], scope)
+        return _trial(ctx, params, targets if operation != "new" else [], scope, command=command)
 
     if operation == "new" and (joins := _joined_later(ctx, feature)):
         picks, warnings = _mostly_inside(ctx, measure, total, scope)
@@ -668,14 +1392,14 @@ def _infer_regions(
                 raise Unsupported(out_of_budget(ctx.oracle))
             params = {
                 "sketch": sketch_name,
-                "profiles": indexes,
+                **picking(indexes),
                 **extent,
-                "direction": "negative" if reversed_ else "positive",
+                **direction,
                 "operation": operation,
                 "touching": JOIN_TOUCHING,
                 "targets": targets,
             }
-            return _trial(ctx, params, targets, scope, then=apply_cuts)
+            return _trial(ctx, params, targets, scope, then=apply_cuts, command=command)
 
         picks, warnings = _added_inside_past_cuts(
             ctx, measure, measure_past, names, apply_cuts, targets[0], total, scope
@@ -1177,6 +1901,10 @@ def _join_misplaced(ctx: Context, target: str, reading: tuple[str, tuple[float, 
     covered, gained = before[0] - after[0], after[1] - before[1]
     if covered > noise(whole):
         return None
+    if gained <= noise(whole):
+        # It added nothing at all: its region already lay inside the body (read on a private
+        # design, 0.000 covered and 0.000 gained), so it put no material anywhere to judge.
+        return None
     return (
         f"this join covers {covered:.3f} mm³ more of the original — none of it — while adding "
         f"{gained:.3f} mm³ the original lacks, so the profile index is not the region Fusion used"
@@ -1184,7 +1912,7 @@ def _join_misplaced(ctx: Context, target: str, reading: tuple[str, tuple[float, 
 
 
 def _extrude_checked(
-    ctx: Context, params: dict, operation: str, overlap: bool = True
+    ctx: Context, feature: Feature, params: dict, extent: dict, operation: str, overlap: bool = True
 ) -> tuple[dict, str | None]:
     """Run the extrude, and say whether the body it built proves the profile index was wrong.
 
@@ -1213,11 +1941,11 @@ def _extrude_checked(
     standing = (
         # Names only, so this asks `inspect_design` and not `measure`: on a big assembly the
         # all-bodies measure does not answer at all (spec section 98).
-        [name for name in ctx.engine.body_names() if name not in reference]
+        [name for name in ctx.engine.body_names() if name not in reference | unplaced_neighbours(ctx)]
         if operation == "new" and overlap
         else []
     )
-    out = ctx.engine.execute("solid.extrude", params)
+    out = _run(ctx, feature, params, extent)
     created_bodies = list(out.get("created_bodies") or [])
     # Only the bodies that have a volume. The engine reports one for a closed, consistently
     # oriented body and `None` for an open one, so reading every body's straight **crashed** this
@@ -1246,6 +1974,171 @@ def _extrude_checked(
     return out, None
 
 
+def _moved(placement, point) -> list[float]:
+    if placement is None:
+        return [float(c) for c in point]
+    return [sum(placement[i][k] * point[k] for k in range(3)) + placement[i][3] for i in range(3)]
+
+
+def _pieces(ctx: Context, body: str, point: list[float], rings: list[list]) -> list[list[float]]:
+    """A point on each face of the rebuilt body that is a piece of the file's face, where it is several.
+
+    The engine can cut in several faces what Fusion keeps as one: read on a private design, the rim of
+    a lid, which a swept lip splits at its corners. Extruding the piece a point lies on alone left the
+    others standing. A piece lies in the face's plane, faces its way and has its point inside its loops.
+    """
+    name = ctx.body_names.get(body)
+    if name is None or not rings:
+        return []
+    faces = [
+        f
+        for f in ctx.engine.query("model.faces", {"body": name}).get("faces") or []
+        # Only a flat face has a normal of its own, and a sweep stores a flat corner as a spline.
+        if f.get("plane_normal") and f.get("point")
+    ]
+    outer = rings[0]
+    # Two directions in the face's plane, from its own points: the farthest one, and across it.
+    far = max(outer, key=lambda p: math.dist(p, outer[0]))
+    along = [(a - b) / math.dist(far, outer[0]) for a, b in zip(far, outer[0])]
+    aside = max(outer, key=lambda p: math.dist(_cross(_from(p, outer[0]), along), (0, 0, 0)))
+    square = _cross(along, _from(aside, outer[0]))
+    normal = [c / math.dist(square, (0, 0, 0)) for c in square]
+    across = _cross(normal, along)
+
+    def height(p) -> float:
+        return sum(c * n for c, n in zip(_from(p, point), normal))
+
+    def flat(p) -> tuple[float, float]:
+        q = _from(p, point)
+        return sum(c * a for c, a in zip(q, along)), sum(c * a for c, a in zip(q, across))
+
+    drawn = [[flat(p) for p in ring] for ring in rings]
+
+    def piece(face) -> bool:
+        leaning = abs(sum(a * b for a, b in zip(face["plane_normal"], normal)))
+        if abs(height(face["point"])) > TO_FACE_DUST or abs(leaning - 1.0) > TO_FACE_DUST:
+            return False
+        at = flat(face["point"])
+        return point_in_polygon(at, drawn[0]) and not any(point_in_polygon(at, r) for r in drawn[1:])
+
+    pieces = [list(f["point"]) for f in faces if piece(f)]
+    return pieces if len(pieces) > 1 else []
+
+
+def _from(p, q) -> list[float]:
+    return [a - b for a, b in zip(p, q)]
+
+
+def _from_faces(feature: Feature, ctx: Context) -> list[str]:
+    """Extrude planar faces of a body the file names, each picked by a point inside it.
+
+    `solid.extrude` takes a body face as its profile (`faces`), and its `positive` runs along the
+    face's outward normal (measured on SolidCraft 0.75.0: the top of a 10 mm box extruded 3 mm spans
+    z 10..13, its bottom -3..0). Fusion's profile normal for a face is that same outward normal
+    (read on a public design: its offset face extrude lands on the outward side). The points are in
+    the coordinates of the component holding each face's body and are carried into the world.
+    Nothing is guessed, so it is `exact`.
+    """
+    from f3d2solidcraft.mappers.components import holder_of, world_transform
+
+    ex = feature.extrude
+    if not ex.face_points:
+        raise Unsupported("the file names faces for this profile that the reader could not draw")
+    if ex.op not in _OPERATIONS:
+        raise Unsupported(f"extrude operation {ex.op}")
+    extent, warnings = _extent(ctx, feature)
+    points = []
+    for number, (point, body) in enumerate(zip(ex.face_points, ex.face_bodies)):
+        placement = world_transform(ctx, holder_of(ctx, body) or "")
+        point = _moved(placement, point)
+        rings = ex.face_rings[number] if number < len(ex.face_rings) else ()
+        pieces = _pieces(ctx, body, point, [[_moved(placement, p) for p in r] for r in rings])
+        points += pieces or [point]
+        if pieces:
+            warnings.append(f"a face the file takes whole is {len(pieces)} faces here, all of them extruded")
+    operation = _OPERATIONS[ex.op]
+    targets = join_targets(ctx, feature)
+    face_bodies = {ctx.body_names.get(b) for b in ex.face_bodies}
+    params = {
+        "faces": points,
+        "direction": "negative" if ex.reversed else "positive",
+        "operation": operation,
+        "name": feature.name,
+        "touching": touching_for(feature),
+    }
+    if len(face_bodies) == 1 and None not in face_bodies:
+        # A face point on the boundary of two bodies is refused as ambiguous: name the face's body.
+        params["face_body"] = next(iter(face_bodies))
+    if operation != "new":
+        if not targets:
+            raise no_target(ctx, operation)
+        params["targets"] = targets
+    out = _run(ctx, feature, params, extent)
+    name_outputs(feature, ctx, out, warnings)
+    return warnings
+
+
+def _from_fusion(feature: Feature, ctx: Context) -> list[str]:
+    """Extrude the profile Fusion states where the file's own pick is opaque (`definitions.overlay`).
+
+    `solid.extrude` takes regions of one sketch, texts of one sketch or faces of one body, and Fusion
+    takes them together. Each kind is one command of the same extent, which is the same feature: a new
+    body is made by the first and joined by the rest, a join or a cut is the sum of its parts. An
+    intersection is not, so it is refused in more than one.
+    """
+    from f3d2solidcraft.mappers.picks import selections
+
+    ex = feature.extrude
+    if ex.op not in _OPERATIONS:
+        raise Unsupported(f"extrude operation {ex.op}")
+    operation, targets = _OPERATIONS[ex.op], join_targets(ctx, feature)
+    if operation != "new" and not targets:
+        raise no_target(ctx, operation)
+    taken = selections(ctx, ex.fusion_picks, feature.outputs)
+    if operation == "intersect" and len(taken) > 1:
+        raise Unsupported(f"it intersects with {len(taken)} selections at once, which is not a sum of them")
+    extent, warnings = _extent(ctx, feature)
+    several = operation == "new" and len(feature.outputs) > 1
+    # Without a sketch every pick is a face, and Fusion counts the way out of its body, as the engine does.
+    normal = ctx.design.sketches[ex.sketch].frame.normal if ex.sketch is not None else taken[0].normal
+    created: list[str] = []
+    changed: list[str] = []
+    for number, selection in enumerate(taken, start=1):
+        # The direction and the start offset are told along the normal of what is extruded.
+        own = selection.normal
+        if own is None:
+            own = ctx.design.sketches[selection.sketch].frame.normal
+        along = sum(a * b for a, b in zip(own, normal))
+        if abs(abs(along) - 1.0) > TO_FACE_DUST:
+            raise Unsupported("its profiles do not lie in parallel planes")
+        turned = along < 0
+        params = {
+            **selection.params,
+            "direction": "negative" if ex.reversed != turned else "positive",
+            "operation": operation,
+            "name": feature.name if number == 1 else f"{feature.name} ({number})",
+            "touching": touching_for(feature),
+        }
+        reach = dict(extent)
+        if turned and "start_offset" in extent:
+            reach["start_offset"] = negated(extent["start_offset"])
+        if operation != "new":
+            params["targets"] = targets
+        elif number > 1 and not several:
+            params |= {"operation": "join", "targets": created[:1]}
+        out = _run(ctx, feature, params, reach)
+        created += [b for b in out.get("created_bodies") or [] if b not in created]
+        changed += [b for b in out.get("changed_bodies") or [] if b not in created and b not in changed]
+        if out.get("warning"):
+            warnings.append(str(out["warning"]))
+    said = " and ".join(s.said for s in taken)
+    warnings.append(f"its profile is Fusion's own: {said}")
+    if len(taken) > 1:
+        warnings.append(f"built as {len(taken)} extrudes of the same extent, one per kind of profile")
+    name_outputs(feature, ctx, {"created_bodies": created, "changed_bodies": changed}, warnings)
+    return warnings
+
+
 @register("Extrude")
 @definition("extrude")
 def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[str]]:
@@ -1257,18 +2150,40 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # the reader after the half that was salvageable. All 4 `to_face` extrudes in the corpus have an
     # opaque profile, and all 4 used to be refused by it (spec section 104).
     if ex is None:
+        if feature.definition_kind == "native":
+            raise Unsupported("cadmpeg typed no definition for this extrude: it came back opaque")
         raise Unsupported("extrude profile kind missing")
-    if ex.extent_kind != "one_sided":
+    if ex.op in ("join", "cut", "intersect") and feature.outputs_known and not feature.outputs:
+        # Fusion's own state after it is the state before it: whatever it was asked, it changed no
+        # body (measured on a private design whose every region would add material outside the
+        # finished body). Building it would add what Fusion did not.
+        raise NoGeometry(f"Fusion's state after this {ex.op} changes no body, so nothing is built")
+    if ex.extent_kind not in ("one_sided", "two_sided"):
         raise Unsupported(f"extrude extent {ex.extent_kind}")
+    if ex.extent_kind == "two_sided":
+        _two_sides(ex)
+    if ex.origin_kind not in ("profile_plane", "offset"):
+        raise Unsupported(f"extrude start {ex.origin_kind}")
+    if ex.origin_kind == "offset" and (ex.extent_kind == "two_sided" or ex.termination == "to_face"):
+        # Which way the offset runs is measured on one-sided extrudes only.
+        raise Unsupported(
+            f"extrude with an offset start and two sides or a face to stop at ({ex.extent_kind}, {ex.termination})"
+        )
     if ex.termination not in _TERMINATIONS:
         raise Unsupported(f"extrude termination {ex.termination}")
-    if ex.termination == "to_face":
+    if "to_face" in (ex.termination, ex.second_termination):
         # Read here, with the other termination checks and before the profile, for the same reason
         # they are: a `to_face` whose face the file gives no plane for is out of reach whatever its
         # profile turns out to be (spec sections 104 and 150).
-        _to_face_distance(ctx, feature)
+        _reach(ctx, feature)
     if ex.termination == "blind" and ex.length_mm is None:
         raise Unsupported("the file gives this extrude a blind extent and no length to build it to")
+    if ex.sheet:
+        return _surface(feature, ctx)
+    if ex.profile_kind == "historical_faces":
+        return _from_faces(feature, ctx)
+    if ex.fusion_picks:
+        return _from_fusion(feature, ctx)
     supported = ex.sketch is not None and (
         ex.profile_kind == "sketch_profiles"
         # A `sketch_regions` extrude is supported when the file names its loops, and also when it
@@ -1294,9 +2209,11 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     extent, warnings = _extent(ctx, feature)
     # While the reference component is in the design, a join or cut must name its bodies or it
     # would also swallow the reference. The trials need the same targets as the real extrude.
-    targets_named = [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    targets_named = join_targets(ctx, feature)
     inferred = False
-    if ex.profile_kind == "sketch" and len(_engine_profiles(ctx, sketch_name)) <= 1:
+    # The file named the regions by their own boundary entities and the engine's are exactly those.
+    named = False
+    if ex.profile_kind == "sketch" and len(engine_profiles(ctx, sketch_name)) <= 1:
         # cadmpeg types some extrudes with the sketch itself as the profile: no index, no loop list.
         # Where the sketch holds a single region that is unambiguous — `solid.extrude` takes it as
         # `profiles: "all"`, there is nothing to resolve, and it is `exact`. It is also why this
@@ -1315,7 +2232,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         if ctx.oracle is None:
             raise Unsupported(
                 f"the file gives the whole sketch as this extrude's profile, and the sketch holds "
-                f"{len(_engine_profiles(ctx, sketch_name))} regions, so which of them Fusion used "
+                f"{len(engine_profiles(ctx, sketch_name))} regions, so which of them Fusion used "
                 "is not in the file and there is no original to measure them against"
             )
         picks, total, inferred_warnings = _measured(ctx, feature, sketch_name, extent, targets_named)
@@ -1343,46 +2260,46 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         targets = [(i, ()) for i in ex.profiles] if ex.profile_kind == "sketch_profiles" else ex.regions
         if any(outer >= len(loops) or any(h >= len(loops) for h in holes) for outer, holes in targets):
             raise Unsupported("the chosen profiles are not in the sketch")
-        profiles = _engine_profiles(ctx, sketch_name)
+        profiles = engine_profiles(ctx, sketch_name)
         if ex.profile_kind == "sketch_regions":
             # The file declares these profiles — as loops, or as a trimmed boundary of entity
-            # segments — so they are translated rather than guessed, by curve id either way.
-            try:
-                if not targets:
-                    if ex.trimmed_regions != ex.region_count:
-                        raise Unsupported(
-                            f"the file declares {ex.region_count} region(s) for this extrude and "
-                            f"only {ex.trimmed_regions} of them as a trimmed boundary, so "
-                            "translating the boundaries would build part of the profile"
-                        )
-                    picks, warnings = _trimmed_picks(ctx, sketch, ex.trimmed_boundaries, profiles, warnings)
-                else:
-                    picks, warnings = _declared_picks(ctx, sketch, loops, targets, profiles, warnings)
-            except Unsupported as untranslatable:
-                # The declared loops do not come back together from the engine's regions. That is
-                # the same mismatch the index path hits — the engine decomposes the sketch
-                # differently from the way the file lists its loops — and that path answers it by
-                # measuring rather than by refusing. Refusing here and measuring there was our own
-                # inconsistency, not a property of either kind: a region that cannot be translated
-                # is exactly as unresolved as an index that cannot, and the measurement is what
-                # either one has left. `inferred`, never `exact`, for the same reason.
-                if ctx.oracle is None:
-                    raise
-                try:
-                    picks, total, inferred_warnings = _measured(
-                        ctx, feature, sketch_name, extent, targets_named
-                    )
-                except Unsupported as exc:
-                    raise Unsupported(
-                        f"{untranslatable}; measuring the regions instead did not finish: {exc}",
-                        bodies=exc.bodies,
-                    ) from None
+            # segments — so they are translated rather than guessed, by curve id either way. Named
+            # by their boundary entities, one for one, they are the file's own regions: no polygon
+            # of chords is asked to confirm them.
+            picks = _by_entities(ctx, ex, profiles)
+            named = picks is not None
+            if named:
                 warnings.append(
-                    f"the loops the file declares could not be translated ({untranslatable}), so "
-                    f"{len(picks)} of {total} regions were measured against the original instead"
+                    f"{len(picks)} region(s) picked by the boundary entities the file names for them"
                 )
-                warnings.extend(inferred_warnings)
-                inferred = True
+            else:
+                try:
+                    picks, warnings = declared_regions(ctx, "extrude", ex, sketch, profiles, warnings)
+                except Unsupported as untranslatable:
+                    # The declared loops do not come back together from the engine's regions. That is
+                    # the same mismatch the index path hits — the engine decomposes the sketch
+                    # differently from the way the file lists its loops — and that path answers it by
+                    # measuring rather than by refusing. Refusing here and measuring there was our own
+                    # inconsistency, not a property of either kind: a region that cannot be translated
+                    # is exactly as unresolved as an index that cannot, and the measurement is what
+                    # either one has left. `inferred`, never `exact`, for the same reason.
+                    if ctx.oracle is None:
+                        raise
+                    try:
+                        picks, total, inferred_warnings = _measured(
+                            ctx, feature, sketch_name, extent, targets_named
+                        )
+                    except Unsupported as exc:
+                        raise Unsupported(
+                            f"{untranslatable}; measuring the regions instead did not finish: {exc}",
+                            bodies=exc.bodies,
+                        ) from None
+                    warnings.append(
+                        f"the loops the file declares could not be translated ({untranslatable}), so "
+                        f"{len(picks)} of {total} regions were measured against the original instead"
+                    )
+                    warnings.extend(inferred_warnings)
+                    inferred = True
         else:
             unresolved = _unresolvable(loops, targets, [float(p.get("area_mm2") or 0.0) for p in profiles])
             picks = None if unresolved else _picks_for(loops, targets)
@@ -1426,18 +2343,22 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
                 inferred = True
     params = {
         "sketch": sketch_name,
-        "profiles": picks,
+        **picking(picks),
         **extent,
         "direction": "negative" if ex.reversed else "positive",
         "operation": _OPERATIONS[ex.op],
         "name": feature.name,
-        "touching": JOIN_TOUCHING,
+        "touching": touching_for(feature),
     }
     if _OPERATIONS[ex.op] != "new" and targets_named:
         params["targets"] = targets_named
     if _OPERATIONS[ex.op] != "new" and not targets_named:
         raise no_target(ctx, _OPERATIONS[ex.op])
     depth = ctx.engine.undo_depth()
+    # With it, the timeline: past the engine's 200-step undo cap the depth alone undoes nothing, and
+    # the extrude the guard turns back stayed beside the measured one (read on a public design: two
+    # copies of one latch, the second surviving into the saved file).
+    timeline = ctx.engine.timeline_ids()
     # A join's target as it stands before it, so what this feature adds can be read on its own.
     # Only on the declared path: on the measured one `_added_inside` already judged every region by
     # what it puts inside the finished body, so asking again would only re-measure its own answer.
@@ -1456,7 +2377,14 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
     # `corpus-02` under cadmpeg 0.6.8, where `Extruir 12` arrives on the measured path and the
     # trigger ended it: "this new body overlaps Body1 by 2328.655 mm³" with no second answer to try,
     # which took `Extruir 15` and `Extruir 16` down behind it (spec section 95).
-    out, wrong = _extrude_checked(ctx, params, _OPERATIONS[ex.op], overlap=not inferred)
+    # Nor when the file named the regions by their boundary entities: the overlap is a trigger for
+    # an index that may resolve to the wrong region, and here there is no index. Read on a private
+    # design: a new body Fusion made overlapping an earlier one, its region named by its six edges,
+    # was sent to the measurement, which took two slivers beside it as well, and the state after it
+    # in the file has the one region's eight faces.
+    out, wrong = _extrude_checked(
+        ctx, feature, params, extent, _OPERATIONS[ex.op], overlap=not inferred and not named
+    )
     if wrong is None and reading is not None:
         wrong = _join_misplaced(ctx, targets_named[0], reading)
     if wrong is not None:
@@ -1474,7 +2402,7 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         # already on the measured path has no second answer to try.
         if inferred or ctx.oracle is None:
             raise Unsupported(wrong)
-        roll_back(ctx.engine, depth)
+        roll_back(ctx.engine, depth, timeline)
         try:
             picks, total, measured_warnings = _measured(ctx, feature, sketch_name, extent, targets_named)
         except Unsupported as exc:
@@ -1488,15 +2416,74 @@ def map_extrude(feature: Feature, ctx: Context) -> list[str] | tuple[str, list[s
         )
         warnings.extend(measured_warnings)
         inferred = True
-        params["profiles"] = picks
+        params |= picking(picks)
         # No overlap trigger this time: `_measured` picked these regions by what each one puts
         # inside the finished body, so asking the trigger again would answer a measurement with a
         # heuristic. `_join_misplaced` stays — that one is itself a measurement against the
         # original, and it is the half that can still say these regions are wrong.
-        out, wrong = _extrude_checked(ctx, params, _OPERATIONS[ex.op], overlap=False)
+        out, wrong = _extrude_checked(ctx, feature, params, extent, _OPERATIONS[ex.op], overlap=False)
         if wrong is None and reading is not None:
             wrong = _join_misplaced(ctx, targets_named[0], reading)
         if wrong is not None:
             raise Unsupported(f"the regions the measurement chose are no better: {wrong}")
     name_outputs(feature, ctx, out, warnings)
     return ("inferred", warnings) if inferred else warnings
+
+
+def _surface(feature: Feature, ctx: Context) -> list[str]:
+    """A surface extrude: one `surface.extrude` per group of curves the file names, no caps.
+
+    Each group (`Extrude.curve_groups`) is a body of Fusion's, its sketch entities turned into the
+    engine curves they were drawn as; the extent and direction are the solid extrude's, which
+    `surface.extrude` reads the same way (measured: 5 mm spans z 0..5 and -5 mm z -5..0 for both).
+    """
+    ex = feature.extrude
+    if ex.profile_kind != "sketch_curves":
+        raise Unsupported(f"surface extrude profile kind {ex.profile_kind}")
+    if ex.op != "new_body":
+        raise Unsupported(f"surface extrude operation {ex.op}")
+    if "through_all" in (ex.termination, ex.second_termination):
+        raise Unsupported("a surface extrude through everything, which `surface.extrude` does not take")
+    sketch_name = ctx.sketch_names.get(ex.sketch)
+    if sketch_name is None:
+        raise Unsupported("its sketch was not rebuilt")
+    curves = [c for group in ex.curve_groups for c in group]
+    missing = [c for c in curves if not ctx.curve_ids.get(c)]
+    if missing:
+        raise Unsupported(f"{len(missing)} of its {len(curves)} curves were not drawn in the sketch")
+    extent, warnings = _extent(ctx, feature)
+    created: list[str] = []
+    for index, group in enumerate(ex.curve_groups):
+        params = {
+            "sketch": sketch_name,
+            "curves": [curve for c in group for curve in ctx.curve_ids[c]],
+            "direction": "negative" if ex.reversed else "positive",
+            **extent,
+            "name": feature.name if index == 0 else f"{feature.name} ({index + 1})",
+        }
+        created += ctx.engine.execute("surface.extrude", params).get("created_bodies") or []
+    name_outputs(feature, ctx, {"created_bodies": created}, warnings)
+    return warnings
+
+
+_VERBS = {"join": "joins", "cut": "cuts", "intersect": "intersects"}
+
+
+def join_targets(ctx: Context, feature: Feature) -> list[str]:
+    """The bodies a join, cut or intersect is told to take: every one the file resolves.
+
+    A join of several targets merges them into one body: read on a public design, an extrude joins
+    the three bodies built before it and the finished part is one solid. Where the file resolves
+    none (IR 10), the rebuilt bodies of the feature's outputs, as before.
+    """
+    ex = feature.extrude
+    if not ex.target_bodies:
+        return [ctx.body_names[o] for o in feature.outputs if o in ctx.body_names]
+    missing = [b for b in ex.target_bodies if b not in ctx.body_names]
+    if missing:
+        verb = _VERBS.get(ex.op, "takes")
+        raise Unsupported(
+            f"{len(missing)} of the {len(ex.target_bodies)} bodies it {verb} were not rebuilt natively",
+            bodies=tuple(missing),
+        )
+    return [ctx.body_names[b] for b in ex.target_bodies]
